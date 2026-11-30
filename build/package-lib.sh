@@ -28,7 +28,7 @@ package_variant() {
   want="$(build_info "$v")" || exit 1
   grep -qxF "$want" "$st/lib/mavergreen/BUILD-INFO" 2>/dev/null \
     || { echo "FATAL: $st holds a zig $builder did not build from this checkout (lib/mavergreen/BUILD-INFO must be '$want', it is '$(cat "$st/lib/mavergreen/BUILD-INFO" 2>/dev/null)'): rebuild with build/$builder on $arch" >&2; exit 1; }
-  VER="$(sh "$SHIPYARD_SCRIPTS/resolve-version.sh" "$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")")"
+  VER="$PKG_VERSION"
   pr="$WORK/pkgroot"; scr="$WORK/pkg-scripts"; comp="$WORK/$short-component.pkg"
   rm -rf "$pr" "$scr"; mkdir -p "$pr$(dirname "$prefix")" "$REPO_ROOT/dist"
   # platform: macOS stamps an undeletable com.apple.provenance on every file a tracked process

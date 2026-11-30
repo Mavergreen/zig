@@ -19,7 +19,7 @@ nco="$(grep -c 'uses: actions/checkout@' "$W")"
 npc="$(grep -c 'persist-credentials: false' "$W")"
 [ "$nco" = "$npc" ] || fail "every checkout needs persist-credentials: false ($nco checkouts, $npc without persisted credentials)"
 
-for j in ver build-cross build-native collect modern-smoke on-mavericks scan publish retry required; do
+for j in version-check build-cross build-native collect modern-smoke on-mavericks scan publish retry required; do
   has_job "$j" || fail "release.yml has no $j job"
 done
 
@@ -47,17 +47,14 @@ grep -Eq '^ +dispatch-field: reconcile=true$' "$RC" \
   || fail "reconcile.yml must dispatch with dispatch-field: reconcile=true: the default, local_release=true, always cuts N+1, so a nightly dispatch after a release had landed would cut a duplicate"
 awk '/^  workflow_dispatch:/{p=1} p' "$W" | grep -Eq '^      reconcile:$' \
   || fail "release.yml's workflow_dispatch must take a reconcile input, which reconcile.yml sets"
-v="$(job ver)"
-printf '%s\n' "$v" | grep -q 'RECONCILE: \${{ inputs.reconcile }}' || fail "ver must read the reconcile input"
-printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "ver must give release-needed.sh a GH_TOKEN to read the releases"
-gate="$(printf '%s\n' "$v" | awk '/if \[ "\$rel" = yes \] && \[ "\$RECONCILE" = true \]; then/{p=1} p{print} p && /^ *fi$/{exit}')"
-printf '%s\n' "$gate" | grep -q 'release-state.sh' && printf '%s\n' "$gate" | grep -q 'release-needed.sh" --digest "$digest"' \
-  && printf '%s\n' "$gate" | grep -q 'PUBLISH) : ;;' && printf '%s\n' "$gate" | grep -q 'rel=no' \
-  || fail "ver must publish a reconcile=true run only when release-needed.sh still says PUBLISH for this tree's release-state.sh digest; otherwise a reconcile dispatch after a release landed cuts a duplicate"
-out_at="$(printf '%s\n' "$v" | grep -n 'echo "release=\$rel"' | head -n 1 | cut -d: -f1)"
-gate_at="$(printf '%s\n' "$v" | grep -n 'release-needed.sh" --digest' | head -n 1 | cut -d: -f1)"
-[ -n "$out_at" ] && [ -n "$gate_at" ] && [ "$gate_at" -lt "$out_at" ] || fail "ver must apply the reconcile gate before it writes the release output"
-printf '%s\n' "$v" | grep -q 'effective_local_release=true' || fail "a reconcile=true run must resolve the version as a local_release (N+1) would"
+v="$(job version-check)"
+printf '%s\n' "$v" | grep -q 'runs-on: ubuntu-latest' || fail "version-check must run on Linux: macOS runners are scarce"
+printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "version-check must give release-needed.sh a GH_TOKEN to read the releases"
+printf '%s\n' "$v" | grep -q 'release-needed.sh" --digest "$digest"' \
+  || fail "a dispatch that is not a repackage must publish only a declared state no release carries (release-needed.sh); otherwise a reconcile dispatch after a release landed cuts a duplicate"
+for j in build-cross build-native collect modern-smoke on-mavericks scan publish; do
+  needs "$j" | grep -qx version-check || fail "$j must need version-check: nothing spends a runner or publishes on an unchecked version"
+done
 
 needs build-native | grep -qx build-cross || fail "build-native must need build-cross: it builds with build-cross's host zig"
 bc="$(job build-cross)"
@@ -81,7 +78,7 @@ printf '%s\n' "$vm" | grep -q 'tests/smoke-native.sh "\$' || fail "on-mavericks 
 printf '%s\n' "$vm" | grep -q 'alarm' || fail "on-mavericks must run each compat-matrix binary under a timeout (10.9 has no timeout(1)): a deadlocked sync must not hang the job"
 printf '%s\n' "$vm" | grep -q 'rm -rf compat-matrix' || fail "on-mavericks must unpack the matrix into a fresh directory"
 printf '%s\n' "$vm" | grep -q 'printf .*ZIG_FULL_VERSION.* > VERSION' \
-  || fail "on-mavericks must write VERSION before the guest: with none, build/versions.sh asks version.sh, which asks git, and the 10.9 guest has none"
+  || fail "on-mavericks must write VERSION before the guest: with none, build/versions.sh asks release-version.sh, which asks git, and the 10.9 guest has none"
 printf '%s\n' "$vm" | grep -q 'components/ca-certs/version' || fail "on-mavericks must fetch the pinned ca-certs pkg"
 printf '%s\n' "$vm" | grep -q 'mavericks-clang-22-native-\$' || fail "on-mavericks must fetch the pinned clang-22 native pkg, which smoke-native's uselib_clang22 links with"
 printf '%s\n' "$vm" | grep -q 'installer -pkg "deps/mavericks-clang-22-native-' || fail "on-mavericks must install clang22 in the guest"

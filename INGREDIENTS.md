@@ -25,6 +25,10 @@ neither repackages nor appears in the declared state.
 | ca-certs (the roots Zig's TLS adds on 10.9, whose keychain lacks GitHub's and Let's Encrypt's) | `components/ca-certs/version` | ✅ `github-releases` on `Mavergreen/ca-certs`, `-mavericks.N` versioning | CI only: on-mavericks installs it between smoke-native's two HTTPS passes |
 | clang-22's native pkg (links a Zig static library in the 10.9 guest) | `components/clang/version`, the pin above | as above | CI only: on-mavericks installs it for smoke-native's uselib_clang22 |
 
+## Versioning
+
+- port
+
 ## Declared state
 
 - upstream: UPSTREAM_VERSION
