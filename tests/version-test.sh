@@ -4,19 +4,6 @@ set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
 U="$(tr -d ' \t\n' < "$ROOT/UPSTREAM_VERSION")"
 
-out="$(MAVERICKS_TAGS="" sh "$ROOT/build/version.sh" auto)"
-echo "$out" | grep -qx "FULL=$U-mavericks.1" || { echo "FAIL auto/no-tags FULL: $out"; exit 1; }
-echo "$out" | grep -qx "TAG=$U-mavericks.1"  || { echo "FAIL auto/no-tags TAG: $out"; exit 1; }
-echo "$out" | grep -qx 'RELEASE=yes'         || { echo "FAIL auto/no-tags RELEASE: $out"; exit 1; }
-
-out="$(MAVERICKS_TAGS="$U-mavericks.1
-$U-mavericks.3" sh "$ROOT/build/version.sh" auto)"
-echo "$out" | grep -qx "FULL=$U-mavericks.3" || { echo "FAIL auto/tags FULL: $out"; exit 1; }
-echo "$out" | grep -qx 'RELEASE=no'          || { echo "FAIL auto/tags RELEASE: $out"; exit 1; }
-
-out="$(MAVERICKS_TAGS="$U-mavericks.3" sh "$ROOT/build/version.sh" local)"
-echo "$out" | grep -qx "FULL=$U-mavericks.4" || { echo "FAIL local FULL: $out"; exit 1; }
-
 ( . "$ROOT/build/versions.sh"
   [ "$ZIG_VERSION" = "$U" ] || { echo "FAIL ZIG_VERSION=$ZIG_VERSION"; exit 1; }
   [ "$CLANG_VERSION" = "$(tr -d ' \t\n' < "$ROOT/components/clang/version")" ] || { echo "FAIL CLANG_VERSION=$CLANG_VERSION"; exit 1; }

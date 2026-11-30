@@ -11,7 +11,7 @@ export ZIG_VERSION="$(upstream_version)"
 if [ -f "$REPO_ROOT/VERSION" ]; then
   export PKG_VERSION="$(cat "$REPO_ROOT/VERSION")"
 else
-  export PKG_VERSION="$(sh "$REPO_ROOT/build/version.sh" auto | sed -n 's/^FULL=//p')"
+  export PKG_VERSION="$(sh "$SHIPYARD/release-version.sh" --product zig --root "$REPO_ROOT" --mode auto)"
 fi
 
 export CLANG_PIN_FILE="$REPO_ROOT/components/clang/version"

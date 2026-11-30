@@ -11,10 +11,10 @@ fail() { echo "FAIL $1"; exit 1; }
 . "$ROOT/build/msc.sh"
 mkdir -p "$t/sy"
 for f in "$SHIPYARD_SCRIPTS"/*; do ln -s "$f" "$t/sy/"; done
-rm -f "$t/sy/product-name.sh" "$t/sy/release-mode.sh" "$t/sy/resolve-version.sh"
+rm -f "$t/sy/product-name.sh"
 printf '%s\n' 'echo dev.mavergreen.zig.test' > "$t/sy/product-name.sh"
-printf '%s\n' 'echo "STAGE-ACCEPTED" >&2; exit 3' > "$t/sy/release-mode.sh"
-cp "$t/sy/release-mode.sh" "$t/sy/resolve-version.sh"
+mkdir -p "$t/bin"
+printf '%s\n' '#!/bin/sh' 'echo "STAGE-ACCEPTED" >&2; exit 3' > "$t/bin/ditto"; chmod +x "$t/bin/ditto"
 unset RECAULK_LIB
 REPO_ROOT="$ROOT"; export REPO_ROOT
 . "$ROOT/build/versions.sh"; . "$ROOT/build/lib-zig.sh"
@@ -23,10 +23,10 @@ case "$digest" in *[!0-9a-f]*|"") fail "inputs_digest must print hex digits, got
 [ "${#digest}" -eq 16 ] || fail "inputs_digest must print 16 hex digits, got '$digest'"
 
 package() {
-  REPO_ROOT="$ROOT" SHIPYARD_SCRIPTS="$t/sy" MAVERICKS_WORK="$t/work" RECAULK_LIB="${pkg_recaulk_lib:-}" \
+  PATH="$t/bin:$PATH" REPO_ROOT="$ROOT" SHIPYARD_SCRIPTS="$t/sy" MAVERICKS_WORK="$t/work" RECAULK_LIB="${pkg_recaulk_lib:-}" \
     sh -c 'set -eu; . "$REPO_ROOT/build/package-lib.sh"; package_variant "$1"' package "$1" > "$t/out" 2>&1 || true
   if [ -e "$ROOT/dist/build-info-$1.txt" ] && [ "$ROOT/dist/build-info-$1.txt" -nt "$t/sy" ]; then
-    fail "$1: package_variant went past the fake resolve-version.sh and wrote dist/build-info-$1.txt"
+    fail "$1: package_variant went past the fake ditto and wrote dist/build-info-$1.txt"
   fi
 }
 stage() {
