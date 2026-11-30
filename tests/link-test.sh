@@ -39,9 +39,7 @@ recaulk_tail() {
 clang22_for_host() {
   if [ "$HOST" = x86_64 ]; then echo "${CLANG22:-/usr/local/mavergreen/clang22}"; return; fi
   if [ -n "${CLANG22:-}" ]; then echo "$CLANG22"; return; fi
-  # spec: github.com/Mavergreen/clang-22 releases -- the pkgs are mavericks-clang-22-{native,cross}-<version>.pkg
-  sh "$SHIPYARD_SCRIPTS/fetch_product_pkg.sh" --asset "mavericks-clang-22-cross-$CLANG_VERSION.pkg" \
-    clang22-cross "$CLANG_VERSION" "$T/mavergreen/clang22-cross"
+  CLANG22_HOST=mac sh "$SHIPYARD_SCRIPTS/fetch_clang22.sh" "$ROOT/components/clang"
 }
 
 dylibs() { "$OTOOL" -L "$1" | awk 'NR > 1 { print $1 }'; }
