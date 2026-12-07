@@ -1,4 +1,4 @@
-# platform: macOS-only -- ditto copies the stage without the extended attributes macOS stamps on it
+# platform: host-agnostic
 #   usage: . build/package-lib.sh; package_variant native|cross     packages the staged zig (native: build-native.sh's
 #          x86_64 10.9 zig; cross: build-host-zig.sh's arm64 zig-cross) with its updater into dist/<short>-<FULL>.pkg,
 #          and records dist/build-info-<variant>.txt. variant_requires VARIANT prints the products its pkg requires.
@@ -31,9 +31,10 @@ package_variant() {
   VER="$(sh "$SHIPYARD_SCRIPTS/resolve-version.sh" "$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")")"
   pr="$WORK/pkgroot"; scr="$WORK/pkg-scripts"; comp="$WORK/$short-component.pkg"
   rm -rf "$pr" "$scr"; mkdir -p "$pr$(dirname "$prefix")" "$REPO_ROOT/dist"
-  # platform: macOS stamps an undeletable com.apple.provenance on every file a tracked process
-  #           writes; --noextattr keeps every extended attribute out of the copied payload
-  ditto --norsrc --noextattr --noacl "$st" "$pr$prefix"
+  # platform: macOS stamps an undeletable com.apple.provenance on every file a tracked process writes; with
+  #           COPYFILE_DISABLE=1 (above) its tar archives no extended attribute and no ._ file, and Linux has none
+  mkdir -p "$pr$prefix"
+  tar -cf "$WORK/stage.tar" -C "$st" . && tar -xf "$WORK/stage.tar" -C "$pr$prefix" && rm -f "$WORK/stage.tar" || exit 1
   app="$(sh "$REPO_ROOT/build/build-updater.sh" "$v")"
   set -- --stage "$pr" --product "$short" --name "Zig for Mavericks" --group zig \
     --version "$VER" --scripts-out "$scr" --updater-app "$app"

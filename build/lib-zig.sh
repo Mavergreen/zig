@@ -1,6 +1,7 @@
 #!/bin/sh
-# platform: macOS-only -- fetch_recaulk runs lipo to check the x86_64 slice
+# platform: host-agnostic -- fetch_recaulk checks the x86_64 slice with LIPO (clang22's llvm-lipo), a Mac's own lipo when unset
 #   usage: . build/lib-zig.sh     zig_src_shasum VERSION < index.json   prints the sha256 of that version's src;
+#          zig_index_field VERSION KEY FIELD < index.json   prints that version's KEY (src, x86_64-linux, ...) FIELD;
 #          sums_lookup NAME < SHA256SUMS     prints NAME's sha256; both print nothing and return 1 on a miss.
 #          fetch_recaulk     needs SHIPYARD_SCRIPTS, WORK and RECAULK_VERSION; prints librecaulk.a's path
 #            (RECAULK_LIB's instead, when set, which must be a lib/librecaulk.a beside include/recaulk)
@@ -12,14 +13,18 @@
 #            inputs= (inputs_digest) and recaulk= (RECAULK_VERSION, or "unreleased" when RECAULK_LIB is set)
 #          inputs_digest     prints the first 16 hex digits of a SHA-256 over patches/*.patch and components/*/version
 #          darwin_libc_file SDK     prints a zig --libc file making the macOS SDK at SDK the libc installation
+#          llvm_set CMAKE NAME     prints the value LLVMConfig.cmake CMAKE set()s NAME to (its first set() of NAME)
+#          llvm_on CMAKE NAME     prints true or false, as CMake reads that value
 
 # spec: ziglang.org/download/index.json -- {"<version>": {"src": {"tarball", "shasum", "size"}, "<target>": {...}}};
 #       read by object path so another target's shasum, or a pretty-printed or minified layout, cannot be mistaken for it
-zig_src_shasum() {
-  awk -v want="$1" '
+zig_src_shasum() { zig_index_field "$1" src shasum; }
+
+zig_index_field() {
+  awk -v want="$1" -v k2="$2" -v k3="$3" '
     function tok(c) {
       if (c == ":") { if (have) key[depth] = last }
-      else if (have && depth == 3 && key[1] == want && key[2] == "src" && key[3] == "shasum") { print last; found = 1; exit }
+      else if (have && depth == 3 && key[1] == want && key[2] == k2 && key[3] == k3) { print last; found = 1; exit }
       have = 0
       if (c == "{") { depth++; delete key[depth] } else if (c == "}") depth--
     }
@@ -52,7 +57,12 @@ fetch_recaulk() {
   _a="$_rc/lib/librecaulk.a"
   [ -f "$_a" ] || { echo "FATAL: Recaulk $RECAULK_VERSION has no lib/librecaulk.a" >&2; return 1; }
   [ -d "$_rc/include/recaulk" ] || { echo "FATAL: Recaulk $RECAULK_VERSION has no include/recaulk/" >&2; return 1; }
-  "${LIPO:-lipo}" -info "$_a" 2>/dev/null | sed -n 's/.*: //p' | grep -qw x86_64 \
+  if [ -n "${LIPO:-}" ]; then _i="$("$LIPO" -info "$_a" 2>/dev/null)" || _i=""
+  else
+    # platform: guarded macOS-only call -- LIPO is unset, which only a Mac's own build leaves it
+    _i="$(lipo -info "$_a" 2>/dev/null)" || _i=""
+  fi
+  printf '%s\n' "$_i" | sed -n 's/.*: //p' | grep -qw x86_64 \
     || { echo "FATAL: $_a has no x86_64 slice" >&2; return 1; }
   printf '%s\n' "$_a"
 }
@@ -85,3 +95,6 @@ darwin_libc_file() {
   printf '%s\n' "include_dir=$1/usr/include" "sys_include_dir=$1/usr/include" "cc_dir=" "crt_dir=$1/usr/lib" \
     "msvc_lib_dir=" "kernel32_lib_dir=" "darwin_sdk_dir=$1"
 }
+
+llvm_set() { sed -n "s/^set($2 \\(.*\\))\$/\\1/p" "$1" | head -n 1; }
+llvm_on() { case "$(llvm_set "$1" "$2")" in ""|0|OFF|FALSE|NO|N|IGNORE|NOTFOUND|*-NOTFOUND) echo false ;; *) echo true ;; esac; }

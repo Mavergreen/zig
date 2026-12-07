@@ -27,6 +27,7 @@ export NATIVE_PREFIX="/usr/local/mavergreen/$NATIVE_SHORT"
 export CROSS_PREFIX="/usr/local/mavergreen/$CROSS_SHORT"
 
 export WORK_ROOT="${MAVERICKS_WORK:-$HOME/.cache/mavergreen-zig}"
+export HOST_STAGE_ROOT="$WORK_ROOT/work-host"
 export CROSS_STAGE_ROOT="$WORK_ROOT/work-cross/stage"
 export NATIVE_STAGE_ROOT="$WORK_ROOT/work-native/stage"
 case "${ZIG_VARIANT:-}" in

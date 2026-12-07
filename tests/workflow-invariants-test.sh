@@ -19,7 +19,7 @@ nco="$(grep -c 'uses: actions/checkout@' "$W")"
 npc="$(grep -c 'persist-credentials: false' "$W")"
 [ "$nco" = "$npc" ] || fail "every checkout needs persist-credentials: false ($nco checkouts, $npc without persisted credentials)"
 
-for j in version-check build-cross build-native collect modern-smoke on-mavericks scan publish retry required; do
+for j in version-check build-host build-native build-cross collect modern-smoke on-mavericks scan publish retry required; do
   has_job "$j" || fail "release.yml has no $j job"
 done
 
@@ -70,17 +70,19 @@ printf '%s\n' "$p" | grep -q 'release-mode: "${{ needs.version-check.outputs.mod
 job modern-smoke | grep -qx "    if: needs.version-check.outputs.publish == 'yes'" \
   || fail "modern-smoke must run only when publish will (check 39): a run that ships nothing needs no arm64 smoke"
 
-needs build-native | grep -qx build-cross || fail "build-native must need build-cross: it builds with build-cross's host zig"
-bc="$(job build-cross)"
-clear_at="$(printf '%s\n' "$bc" | grep -n 'rm -rf "\$OUT"' | head -n 1 | cut -d: -f1)"
-build_at="$(printf '%s\n' "$bc" | grep -n 'tests/compat-matrix.sh .*"\$OUT"' | head -n 1 | cut -d: -f1)"
-[ -n "$build_at" ] || fail "build-cross must build the compat matrix into \$OUT with tests/compat-matrix.sh ZIG OUTDIR"
-[ -n "$clear_at" ] && [ "$clear_at" -lt "$build_at" ] || fail "build-cross must clear \$OUT before the matrix build, so no stale binary reaches the 10.9 guest"
+job build-host | grep -q 'sh build/build-host-zig.sh' || fail "build-host must build the host zig with build/build-host-zig.sh"
+for j in build-native build-cross; do
+  needs "$j" | grep -qx build-host || fail "$j must need build-host: it builds with build-host's zig"
+done
+job build-native | grep -q 'sh build/build-native.sh' || fail "build-native must build with build/build-native.sh"
+job build-cross | grep -q 'sh build/build-arm64.sh' || fail "build-cross must build with build/build-arm64.sh"
 
 ms="$(job modern-smoke)"
 printf '%s\n' "$ms" | grep -Eq '^    runs-on: macos-' || fail "modern-smoke must run on a macos-* runner: the zig-cross slice is arm64"
 printf '%s\n' "$ms" | grep -q 'installer -pkg "dist/zig-cross-' || fail "modern-smoke must install the run's own zig-cross pkg"
 printf '%s\n' "$ms" | grep -q 'tests/smoke-cross.sh' || fail "modern-smoke must run tests/smoke-cross.sh"
+printf '%s\n' "$ms" | grep -q 'ZIG="\$CROSS_PREFIX/bin/zig" sh "\$SHIPYARD_SCRIPTS/run-repo-tests.sh"' \
+  || fail "modern-smoke must run the repo's tests with the installed arm64 zig: no other job runs that slice"
 
 vm="$(job on-mavericks)"
 printf '%s\n' "$vm" | grep -q 'uses: Mavergreen/mavericks-vm@v1' || fail "on-mavericks must run in Mavergreen/mavericks-vm@v1"
@@ -90,7 +92,7 @@ printf '%s\n' "$vm" | grep -q 'longboat sdk install 10.9' || fail "on-mavericks 
 printf '%s\n' "$vm" | grep -q 'installer -pkg "dist/zig-\$' || fail "on-mavericks must install the run's own zig pkg"
 printf '%s\n' "$vm" | grep -q 'tests/smoke-native.sh "\$' || fail "on-mavericks must run tests/smoke-native.sh with the version it installed"
 printf '%s\n' "$vm" | grep -q 'alarm' || fail "on-mavericks must run each compat-matrix binary under a timeout (10.9 has no timeout(1)): a deadlocked sync must not hang the job"
-printf '%s\n' "$vm" | grep -q 'rm -rf compat-matrix' || fail "on-mavericks must unpack the matrix into a fresh directory"
+printf '%s\n' "$vm" | grep -q 'rm -rf compat-matrix' || fail "on-mavericks must build the matrix into a fresh directory"
 printf '%s\n' "$vm" | grep -q 'printf .*ZIG_FULL_VERSION.* > VERSION' \
   || fail "on-mavericks must write VERSION before the guest: with none, build/versions.sh asks version.sh, which asks git, and the 10.9 guest has none"
 printf '%s\n' "$vm" | grep -q 'components/ca-certs/version' || fail "on-mavericks must fetch the pinned ca-certs pkg"
@@ -100,7 +102,7 @@ printf '%s\n' "$vm" | grep -q 'SMOKE_NO_SKIP=1' || fail "on-mavericks must run s
 absent_at="$(printf '%s\n' "$vm" | grep -n 'ZIG_SMOKE_CA_CERTS=absent .*tests/smoke-native.sh' | head -n 1 | cut -d: -f1)"
 cacerts_at="$(printf '%s\n' "$vm" | grep -n 'installer -pkg "deps/ca-certs-' | head -n 1 | cut -d: -f1)"
 present_at="$(printf '%s\n' "$vm" | grep -n 'ZIG_SMOKE_CA_CERTS=present .*tests/smoke-native.sh .*fetch_project' | head -n 1 | cut -d: -f1)"
-matrix_at="$(printf '%s\n' "$vm" | grep -n 'tar -xf compat-matrix.tar' | head -n 1 | cut -d: -f1)"
+matrix_at="$(printf '%s\n' "$vm" | grep -n 'sh tests/compat-matrix.sh /usr/local/mavergreen/zig/bin/zig compat-matrix' | head -n 1 | cut -d: -f1)"
 [ -n "$absent_at" ] && [ -n "$cacerts_at" ] && [ -n "$present_at" ] && [ -n "$matrix_at" ] \
   && [ "$absent_at" -lt "$cacerts_at" ] && [ "$cacerts_at" -lt "$present_at" ] && [ "$cacerts_at" -lt "$matrix_at" ] \
   || fail "on-mavericks must smoke HTTPS without ca-certs, install ca-certs, smoke fetch_project with it, and only then run the matrix (its http program needs ca-certs on 10.9)"
@@ -119,6 +121,7 @@ needs retry | grep -qx publish || fail "retry must need publish"
 
 for j in $(jobs); do
   job "$j" | grep -Eq '^    runs-on: macos-' || continue
+  [ "$j" = modern-smoke ] || fail "$j runs on macOS; only modern-smoke may, since every build and packaging step runs on Linux"
   grep -q "^- macos-runner:release.yml:$j: " "$ROOT/INGREDIENTS.md" \
     || fail "$j runs on macOS, so INGREDIENTS.md must declare '- macos-runner:release.yml:$j: <reason, exit>'"
 done

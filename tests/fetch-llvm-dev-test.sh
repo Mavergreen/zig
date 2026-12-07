@@ -27,6 +27,14 @@ run() { sh "$ROOT/build/fetch-llvm-dev.sh" "$@"; }
 out="$(run x86_64)" || fail "fetch must succeed"
 [ "$out" = "$t/w/work-src/llvm22-dev-x86_64/llvm22-dev" ] && [ -f "$out/lib/libLLVM.a" ] || fail "prints llvm22-dev (got '$out')"
 
+lasset="llvm22-dev-$CLANG_VERSION-linux-x86_64.tar.gz"
+cp "$rel/$asset" "$rel/$lasset"
+printf '%s  %s\n%s  %s\n' "$sum" "$asset" "$sum" "$lasset" > "$rel/SHA256SUMS"
+out="$(run linux-x86_64)" || fail "the linux-x86_64 fetch must succeed"
+[ "$out" = "$t/w/work-src/llvm22-dev-linux-x86_64/llvm22-dev" ] && [ -f "$out/lib/libLLVM.a" ] || fail "prints the linux llvm22-dev (got '$out')"
+printf '%s  %s\n' "$sum" "$asset" > "$rel/SHA256SUMS"
+! run linux-arm64 >"$t/o" 2>&1 || fail "linux-arm64 is not an ARCH"
+
 ! run arm64 >"$t/o" 2>&1 || fail "an asset missing from SHA256SUMS must fail"
 grep -q 'not listed' "$t/o" || fail "the failure must say not listed ($(cat "$t/o"))"
 : > "$rel/SHA256SUMS"

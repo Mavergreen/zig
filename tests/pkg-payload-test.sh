@@ -1,15 +1,11 @@
 #!/bin/sh
-# platform: macOS-only -- pkgutil, lsbom and PlistBuddy read the package
+# platform: host-agnostic -- shipyard's pkg_read.sh reads the package
 #   usage: pkg-payload-test.sh [zig|zig-cross]...     checks each named product's dist/<short>-<FULL>.pkg (default:
 #          both; PKG_DIR overrides dist/): the product component's payload is only usr/local/mavergreen/<short>/,
 #          the registry's updater app and its LaunchAgent; the manifest names the product and group zig; the
 #          preinstall refuses a target volume without sdk109 and accepts one with it; dev.mavergreen.base is the
 #          archive's first component. A product with no pkg is a SKIP line; SKIP (77) when no product was checked.
 set -eu
-# platform: Mac OS X 10.9's pkgutil has --expand but no --expand-full
-case "$(sw_vers -productVersion)" in
-  10.9|10.9.*) echo "SKIP pkg-payload-test: Mac OS X 10.9's pkgutil cannot --expand-full a payload"; exit 77 ;;
-esac
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
 . "$ROOT/build/msc.sh"
 D="${PKG_DIR:-$ROOT/dist}"
@@ -29,8 +25,9 @@ allowed() {
 check_pkg() {
   pkg="$1"
   id="$(name identifier "$short")"; app="$(name updater-app "$short")"; label="$(name agent-label "$short")"
-  rm -rf "$t/x" "$t/f" "$t/vol"
-  pkgutil --expand "$pkg" "$t/x"
+  rm -rf "$t/x" "$t/pl" "$t/vol"
+  rd() { sh "$SHIPYARD_SCRIPTS/pkg_read.sh" "$@"; }
+  rd expand "$pkg" "$t/x" >/dev/null || { fail "pkg_read.sh cannot expand $(basename "$pkg")"; return; }
   first="$(sed -n '/<choices-outline>/,/<\/choices-outline>/s/.*<line choice="\([^"]*\)"\/>.*/\1/p' "$t/x/Distribution" | head -n 1)"
   [ "$first" = dev.mavergreen.base ] || fail "dev.mavergreen.base must be the first component, not '$first'"
   comp=""
@@ -38,7 +35,7 @@ check_pkg() {
     grep -q "identifier=\"$id\"" "$c/PackageInfo" 2>/dev/null && comp="$(basename "$c")"
   done
   [ -n "$comp" ] || { fail "no component with identifier $id in $(basename "$pkg")"; return; }
-  lsbom -s "$t/x/$comp/Bom" | sed 's#^\./##' > "$t/list"
+  rd list "$t/x" "$id" | cut -f1 | sed 's#^\./##' > "$t/list"
   while IFS= read -r p; do allowed "$p" || printf '%s\n' "$p"; done < "$t/list" > "$t/stray"
   stray="$(cat "$t/stray")"
   [ -z "$stray" ] || fail "the payload must hold only usr/local/mavergreen/$short/, $app and its LaunchAgent; it also has: $(printf '%s\n' "$stray" | head -n 5 | tr '\n' ' ')"
@@ -48,18 +45,15 @@ check_pkg() {
     "usr/local/mavergreen/$short/SDKs" "$app/Contents/Info.plist" "Library/LaunchAgents/$label.plist"; do
     grep -qxF "$p" "$t/list" || fail "the payload has no $p"
   done
-  pkgutil --expand-full "$pkg" "$t/f" >/dev/null
-  pl="$t/f/$comp/Payload"
+  pl="$t/pl"
+  rd payload "$t/x" "$id" "$pl" "./usr/local/mavergreen/$short/SDKs" >/dev/null || fail "pkg_read.sh cannot unpack $short's SDKs link"
   l="$(readlink "$pl/usr/local/mavergreen/$short/SDKs" 2>/dev/null || true)"
   [ "$l" = ../sdk109/SDKs ] || fail "usr/local/mavergreen/$short/SDKs must link to ../sdk109/SDKs, not '$l'"
-  mf="$pl/usr/local/mavergreen/$short/mavergreen.plist"
-  if [ -f "$mf" ]; then
-    for kv in "product=$short" "group=zig" "identifier=$id" "name=Zig for Mavericks"; do
-      got="$(/usr/libexec/PlistBuddy -c "Print :${kv%%=*}" "$mf" 2>/dev/null || true)"
-      [ "$got" = "${kv#*=}" ] || fail "the manifest's ${kv%%=*} must be '${kv#*=}', not '$got'"
-    done
-  fi
-  pre="$t/f/$comp/Scripts/preinstall"
+  for kv in "product=$short" "group=zig" "identifier=$id" "name=Zig for Mavericks"; do
+    got="$(rd plist "$t/x" "${kv%%=*}" 2>/dev/null || true)"
+    [ "$got" = "${kv#*=}" ] || fail "the manifest's ${kv%%=*} must be '${kv#*=}', not '$got'"
+  done
+  pre="$t/x/$comp/Scripts/preinstall"
   [ -f "$pre" ] || { fail "no preinstall in $comp"; return; }
   mkdir -p "$t/vol/usr/local/mavergreen"
   if sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1; then

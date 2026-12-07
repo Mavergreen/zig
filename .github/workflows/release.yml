@@ -71,10 +71,10 @@ jobs:
           { echo "full=$full"; echo "release=$rel"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
           echo "version=$full publish=$rel mode=$mode"
 
-  build-cross:
+  build-host:
     needs: version-check
-    runs-on: macos-26
-    timeout-minutes: 180
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
@@ -85,36 +85,20 @@ jobs:
         run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - name: Record the pre-build tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
-      - name: Build the arm64 host zig (zig-cross)
+      - name: Build the x86_64-linux host zig with upstream's own zig
         run: |
           set -eu
           stage="$(sh build/build-host-zig.sh)"
-          echo "CROSS_STAGE=$stage" >> "$GITHUB_ENV"
-      - name: Compat matrix, built afresh for the 10.9 guest, with the pinned 10.9 SDK beside the stage as Longboat's sdk109
-        run: |
-          set -eu
-          sdk109="$(dirname "$CROSS_STAGE")/sdk109/SDKs"
-          rm -rf "$sdk109"; mkdir -p "$sdk109"
-          ln -s "$(sh "$SHIPYARD_SCRIPTS/fetch_sdk.sh" --arch x86_64)" "$sdk109/MacOSX10.9.sdk"
-          OUT="$RUNNER_TEMP/compat-matrix"
-          rm -rf "$OUT"
-          sh tests/compat-matrix.sh "$CROSS_STAGE/bin/zig" "$OUT"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/compat-matrix.tar" -C "$OUT" .
-      - name: Tests
-        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
-      - name: Pack the stage, executable bits and links intact
-        run: COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/stage-cross.tar" -C "$CROSS_STAGE" .
+          tar -cf "$RUNNER_TEMP/host-zig.tar" -C "$stage" .
       - uses: actions/upload-artifact@v7
-        with: { name: stage-cross, path: "${{ runner.temp }}/stage-cross.tar" }
-      - uses: actions/upload-artifact@v7
-        with: { name: compat-matrix, path: "${{ runner.temp }}/compat-matrix.tar" }
+        with: { name: host-zig, path: "${{ runner.temp }}/host-zig.tar", retention-days: 1 }
       - name: The build must not have written into the source tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
 
   build-native:
-    needs: [version-check, build-cross]
-    runs-on: macos-26
-    timeout-minutes: 180
+    needs: [version-check, build-host]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
@@ -126,26 +110,58 @@ jobs:
       - name: Record the pre-build tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
       - uses: actions/download-artifact@v8
-        with: { name: stage-cross, path: "${{ runner.temp }}/in" }
-      - name: Unpack build-cross's zig as the host zig
+        with: { name: host-zig, path: "${{ runner.temp }}/in" }
+      - name: Unpack build-host's zig
         run: |
           set -eu
           mkdir "$RUNNER_TEMP/host-zig"
-          tar -xf "$RUNNER_TEMP/in/stage-cross.tar" -C "$RUNNER_TEMP/host-zig"
+          tar -xf "$RUNNER_TEMP/in/host-zig.tar" -C "$RUNNER_TEMP/host-zig"
           echo "HOST_ZIG=$RUNNER_TEMP/host-zig/bin/zig" >> "$GITHUB_ENV"
       - name: Build the x86_64 Mac OS X 10.9 zig with it
         run: |
           set -eu
           stage="$(sh build/build-native.sh)"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/stage-native.tar" -C "$stage" .
+          tar -cf "$RUNNER_TEMP/stage-native.tar" -C "$stage" .
       - uses: actions/upload-artifact@v7
         with: { name: stage-native, path: "${{ runner.temp }}/stage-native.tar" }
       - name: The build must not have written into the source tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
 
+  build-cross:
+    needs: [version-check, build-host]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: Mavergreen/shipyard/.github/actions/install@v1
+      - name: Build out of tree
+        run: echo "MAVERICKS_BUILD_ROOT=$RUNNER_TEMP/mm-build" >> "$GITHUB_ENV"
+      - name: Pin the version version-check resolved
+        run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
+      - name: Record the pre-build tree
+        run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
+      - uses: actions/download-artifact@v8
+        with: { name: host-zig, path: "${{ runner.temp }}/in" }
+      - name: Unpack build-host's zig
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/host-zig"
+          tar -xf "$RUNNER_TEMP/in/host-zig.tar" -C "$RUNNER_TEMP/host-zig"
+          echo "HOST_ZIG=$RUNNER_TEMP/host-zig/bin/zig" >> "$GITHUB_ENV"
+      - name: Build the arm64 macOS zig with it
+        run: |
+          set -eu
+          stage="$(sh build/build-arm64.sh)"
+          tar -cf "$RUNNER_TEMP/stage-cross.tar" -C "$stage" .
+      - uses: actions/upload-artifact@v7
+        with: { name: stage-cross, path: "${{ runner.temp }}/stage-cross.tar" }
+      - name: The build must not have written into the source tree
+        run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
+
   collect:
-    needs: [version-check, build-cross, build-native]
-    runs-on: macos-26
+    needs: [version-check, build-native, build-cross]
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -261,9 +277,14 @@ jobs:
         run: |
           s=0; SMOKE_NO_SKIP=1 sh tests/smoke-cross.sh "$ZIG_FULL_VERSION" || s=$?
           [ "$s" -eq 0 ] || { echo "::error::tests/smoke-cross.sh exited $s (77, a skip, is a failure here)"; exit 1; }
+      - name: The repo's tests, with the installed arm64 zig
+        run: |
+          set -eu
+          REPO_ROOT="$PWD"; . build/versions.sh
+          ZIG="$CROSS_PREFIX/bin/zig" sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
 
   on-mavericks:
-    needs: [version-check, build-cross, collect]
+    needs: [version-check, collect]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -274,8 +295,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v8
         with: { name: mavergreen-zig, path: dist }
-      - uses: actions/download-artifact@v8
-        with: { name: compat-matrix, path: . }
       - uses: Mavergreen/shipyard/.github/actions/install@v1
       - name: Bring shipyard's scripts, VERSION and the pinned Longboat, clang-22 and ca-certs into the workspace the guest gets
         env:
@@ -291,7 +310,7 @@ jobs:
           ca="$(tr -d '[:space:]' < components/ca-certs/version)"
           sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" ca-certs "$ca" "ca-certs-$ca.pkg" deps
           ls dist deps
-      - name: Install zig on Mac OS X 10.9, smoke it, and run every compat-matrix program there
+      - name: Install zig on Mac OS X 10.9, smoke it, and build and run every compat-matrix program there
         uses: Mavergreen/mavericks-vm@v1
         env:
           ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
@@ -314,7 +333,7 @@ jobs:
             sudo installer -pkg "deps/ca-certs-$(tr -d '[:space:]' < components/ca-certs/version).pkg" -target / || exit 1
             s=0; ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" manifest_version fetch_project || s=$?
             [ "$s" -eq 0 ] || { echo "tests/smoke-native.sh with ca-certs exited $s (77, a skip, is a failure here)"; exit 1; }
-            rm -rf compat-matrix && mkdir compat-matrix && tar -xf compat-matrix.tar -C compat-matrix || exit 1
+            rm -rf compat-matrix && sh tests/compat-matrix.sh /usr/local/mavergreen/zig/bin/zig compat-matrix || exit 1
             limit=120; ran=0; failed=0
             for b in "$PWD"/compat-matrix/*; do
               [ -f "$b" ] || continue
@@ -328,7 +347,7 @@ jobs:
                 *) echo "FAIL $n: exited $s"; failed=$((failed + 1)) ;;
               esac
             done
-            [ "$ran" -gt 0 ] || { echo "FAIL: compat-matrix.tar held no programs"; exit 1; }
+            [ "$ran" -gt 0 ] || { echo "FAIL: tests/compat-matrix.sh built no programs"; exit 1; }
             [ "$failed" -eq 0 ] || { echo "FAIL: $failed of $ran compat-matrix programs failed on Mac OS X 10.9"; exit 1; }
             s=0; ZIG=/usr/local/mavergreen/zig/bin/zig sh .shipyard-scripts/run-repo-tests.sh || s=$?
             [ "$s" -eq 0 ] || { echo "the repo's tests failed on Mac OS X 10.9 with the installed zig (exit $s)"; exit 1; }
@@ -362,7 +381,7 @@ jobs:
   required:
     name: required (release)
     if: always()
-    needs: [version-check, build-cross, build-native, collect, modern-smoke, on-mavericks, scan, publish, retry]
+    needs: [version-check, build-host, build-native, build-cross, collect, modern-smoke, on-mavericks, scan, publish, retry]
     runs-on: ubuntu-latest
     steps:
       - uses: Mavergreen/shipyard/.github/actions/required-gate@v1

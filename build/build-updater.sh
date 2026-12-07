@@ -1,5 +1,5 @@
 #!/bin/sh
-# platform: macOS-only -- ditto copies a built app bundle that find lays out deeper than the build root
+# platform: host-agnostic
 #   usage: build-updater.sh native|cross     prints the built .app path. Builds with the clang22 components/clang/version
 #          pins (shipyard's fetch_clang22.sh: on 10.9 the native clang22, elsewhere clang22-cross), in a fresh build
 #          directory. The icon is updater/zig.icns, Zig's logomark (see updater/ICON-CREDIT.txt).
@@ -23,5 +23,5 @@ rm -rf "$B"
 "$SYCM" --build "$B" >&2
 app="$(find "$B" -maxdepth 3 -name "$short-updater.app" -type d | head -1)"
 [ -n "$app" ] || { echo "FATAL: no $short-updater.app under $B" >&2; exit 1; }
-[ "$app" = "$B/$short-updater.app" ] || { rm -rf "$B/$short-updater.app"; ditto "$app" "$B/$short-updater.app"; }
+[ "$app" = "$B/$short-updater.app" ] || { rm -rf "$B/$short-updater.app"; cp -R "$app" "$B/$short-updater.app"; }
 echo "$B/$short-updater.app"
