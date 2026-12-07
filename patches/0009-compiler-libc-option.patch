@@ -1,0 +1,13 @@
+--- a/build.zig
++++ b/build.zig
+@@ -232,6 +232,10 @@
+ 
+     const use_llvm = b.option(bool, "use-llvm", "Use the llvm backend");
+     exe.use_llvm = use_llvm;
++    // mavergreen: a cross build's libc for the compiler alone; zig build's own --libc also reaches the
++    // build configurer, which runs on the host and refuses another OS's libc
++    if (b.option([]const u8, "compiler-libc", "A libc paths file for the compiler executable alone")) |p|
++        exe.setLibCFile(.{ .cwd_relative = p });
+ 
+     if (no_bin) {
+         b.getInstallStep().dependOn(&exe.step);

@@ -55,17 +55,19 @@ ZIG_GLOBAL_CACHE_DIR="$BUILD/zig-global-cache"; ZIG_LOCAL_CACHE_DIR="$BUILD/zig-
 export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
 unset SDKROOT
 # platform: an explicit aarch64-macos.11.0 is not the native target, so Zig would take its own bundled libc and
-#           SDKSettings.json; --libc makes the pinned 11.3 SDK the libc installation and its SDKSettings.json the
-#           recorded sdk. No --sysroot: it would re-root --search-prefix's -L under the SDK, so the SDK's usr is a
-#           search prefix of its own, for the -lz an LLVM built with zlib needs
-set -- --libc "$LIBC_FILE" --search-prefix "$LLVM"
+#           SDKSettings.json; a libc file makes the pinned 11.3 SDK the libc installation and its SDKSettings.json
+#           the recorded sdk. zig build's --libc would also reach the configurer it builds for this host, so
+#           -Dcompiler-libc (PORT.md 0009) gives it to the compiler alone. No --sysroot: it would re-root
+#           --search-prefix's -L under the SDK, so the SDK's usr is a search prefix of its own, for the -lz an
+#           LLVM built with zlib needs
+set -- "-Dcompiler-libc=$LIBC_FILE" --search-prefix "$LLVM"
 [ "$ZLIB" = false ] || set -- "$@" --search-prefix "$SDK/usr"
 # platform: GitHub's runners have 7 GiB or more; Zig refuses its compiler step (max_rss 8 GB) on less unless told --maxrss
 # spec: PORT.md 0004-llvm-targets-x86-aarch64.patch -- the langref's examples build for wasm32, a target this LLVM lacks
 (cd "$SRC" && "$BUILDER" build -Doptimize=ReleaseFast -Dtarget=aarch64-macos.11.0 -Dcpu=baseline -Denable-llvm -Dstatic-llvm \
   "$@" -Dversion-string="$ZIG_VERSION" --prefix "$STAGE" \
   --maxrss 8000000000 -Dno-langref "-Dllvm-targets=$LLVM_TARGETS" \
-  -Dllvm-has-zlib="$ZLIB" -Dllvm-has-zstd="$(llvm_on "$LLVM_CMAKE" LLVM_ENABLE_ZSTD)") >&2
+  -Dllvm-has-zlib="$ZLIB" -Dllvm-has-zstd="$(llvm_on "$LLVM_CMAKE" LLVM_ENABLE_ZSTD)") >&2 || exit 1
 
 [ -f "$STAGE/bin/zig" ] && [ -d "$STAGE/lib/zig/std" ] || { echo "FATAL: zig build left no bin/zig and lib/zig/ in $STAGE" >&2; exit 1; }
 lay_out_mavergreen "$STAGE/lib/mavergreen"

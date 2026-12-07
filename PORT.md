@@ -357,3 +357,20 @@ path where the compiler finds the SDK beside its own prefix. Both resolve to the
 installed Zig for Mavericks, whose pkg requires sdk109. The rule is written twice, in std and in
 `src/mavergreen.zig`, so that this patch changes only `lib/` and needs no compiler rebuild to verify.
 Fold the compiler's copy into std's when 0002 is next touched.
+
+## 0009-compiler-libc-option.patch
+
+**What.** `build.zig` takes `-Dcompiler-libc=FILE`, a libc paths file for the compiler executable
+alone (`setLibCFile`). Unset, the build is upstream's.
+
+**Why.** `build/build-arm64.sh` builds the arm64 macOS zig on Linux with the pinned 11.3 SDK as its
+libc, as the macOS CMake bootstrap did through `zig build --libc`. On Linux that flag fails: `zig build`
+also hands `--libc` to the build configurer it compiles for the host, and a macOS libc file does not
+parse for a Linux target (`cc_dir may not be empty for linux`). Without any libc file, the cross
+build takes Zig's bundled darwin headers and records Zig's own sdk, not 11.3.
+
+**Invariant.** With the option, only the compiler's compilation gets the file. The configurer and
+every other step get the host's libc. Without it, nothing changes.
+
+**Reconsider** when `zig build --libc` stops reaching the configurer upstream, or the arm64 zig no
+longer needs the 11.3 SDK as its libc.
