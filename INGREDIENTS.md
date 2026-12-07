@@ -35,6 +35,10 @@ neither repackages nor appears in the declared state.
 - clang: components/clang/version
 - recaulk: components/recaulk/version
 
+## Trust
+
+- trust: deviates: union without the Deny veto; PORT.md admits it (QUEUE: Close the keychain-distrust gap)
+
 ## Conformance deviations
 
 - floor:zig-cross-*.pkg: the cross toolchain runs on macOS 11 and later (arm64) and only targets 10.9, so its archive's install floor is 11.0, not 10.9.5.
