@@ -26,11 +26,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ver:
+  version-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.ver.outputs.full }}
       publish: ${{ steps.ver.outputs.release }}
+      mode: ${{ steps.ver.outputs.mode }}
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
@@ -46,11 +48,12 @@ jobs:
           effective_local_release="$LOCAL_RELEASE"
           [ "$RECONCILE" = true ] && effective_local_release=true
           mode="$(LOCAL_RELEASE="$effective_local_release" sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
-          out="$(sh build/version.sh "$mode")"
-          full="$(printf '%s\n' "$out" | sed -n 's/^FULL=//p')"
-          rel="$(printf '%s\n' "$out" | sed -n 's/^RELEASE=//p')"
-          [ -n "$full" ] || { echo "::error::version.sh gave no FULL= line: $out"; exit 1; }
-          [ "$GITHUB_REF_NAME" = main ] || rel=no
+          full="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product zig --mode "$mode")"
+          [ -n "$full" ] || { echo "::error::release-version.sh printed no version"; exit 1; }
+          rel=no
+          if [ "$GITHUB_REF_NAME" = main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            if [ "$mode" = local ] || ! git rev-parse -q --verify "refs/tags/$full" >/dev/null; then rel=yes; fi
+          fi
           # spec: shipyard SKILL.md "A release is a declared state, not an event" -- a reconcile
           #       dispatch cuts N+1, so it publishes only while no release carries this tree's state;
           #       a human local_release=true dispatch stays ungated, since choosing it is the decision
@@ -63,11 +66,13 @@ jobs:
               *) rel=no ;;
             esac
           fi
-          { echo "full=$full"; echo "release=$rel"; } >> "$GITHUB_OUTPUT"
-          echo "version=$full publish=$rel"
+          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product zig --version "$full" --sha "$GITHUB_SHA" \
+            --mode "$mode" --publishing "$rel"
+          { echo "full=$full"; echo "release=$rel"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+          echo "version=$full publish=$rel mode=$mode"
 
   build-cross:
-    needs: ver
+    needs: version-check
     runs-on: macos-26
     timeout-minutes: 180
     steps:
@@ -76,8 +81,8 @@ jobs:
       - uses: Mavergreen/shipyard/.github/actions/install@v1
       - name: Build out of tree
         run: echo "MAVERICKS_BUILD_ROOT=$RUNNER_TEMP/mm-build" >> "$GITHUB_ENV"
-      - name: Pin the version the ver job resolved
-        run: printf '%s\n' "${{ needs.ver.outputs.version }}" > VERSION
+      - name: Pin the version version-check resolved
+        run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - name: Record the pre-build tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
       - name: Build the arm64 host zig (zig-cross)
@@ -107,7 +112,7 @@ jobs:
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
 
   build-native:
-    needs: [ver, build-cross]
+    needs: [version-check, build-cross]
     runs-on: macos-26
     timeout-minutes: 180
     steps:
@@ -116,8 +121,8 @@ jobs:
       - uses: Mavergreen/shipyard/.github/actions/install@v1
       - name: Build out of tree
         run: echo "MAVERICKS_BUILD_ROOT=$RUNNER_TEMP/mm-build" >> "$GITHUB_ENV"
-      - name: Pin the version the ver job resolved
-        run: printf '%s\n' "${{ needs.ver.outputs.version }}" > VERSION
+      - name: Pin the version version-check resolved
+        run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - name: Record the pre-build tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
       - uses: actions/download-artifact@v8
@@ -139,7 +144,7 @@ jobs:
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
 
   collect:
-    needs: [ver, build-cross, build-native]
+    needs: [version-check, build-cross, build-native]
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -148,8 +153,8 @@ jobs:
       - uses: Mavergreen/shipyard/.github/actions/install@v1
       - name: Build out of tree
         run: echo "MAVERICKS_BUILD_ROOT=$RUNNER_TEMP/mm-build" >> "$GITHUB_ENV"
-      - name: Pin the version the ver job resolved
-        run: printf '%s\n' "${{ needs.ver.outputs.version }}" > VERSION
+      - name: Pin the version version-check resolved
+        run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - name: Record the pre-package tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
       - uses: actions/download-artifact@v8
@@ -175,7 +180,7 @@ jobs:
       - name: Release notes
         run: |
           set -eu
-          V="${{ needs.ver.outputs.version }}"
+          V="${{ needs.version-check.outputs.version }}"
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" --tag "$V" --version "$V" \
             --product Zig --min-os 10.9.5 --out dist/RELEASE_NOTES.md
       - name: Record the declared state in the notes
@@ -184,14 +189,14 @@ jobs:
           digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
           sh "$SHIPYARD_SCRIPTS/release-state-record.sh" --notes-file dist/RELEASE_NOTES.md --digest "$digest"
       - name: Sign both pkgs and write their feeds
-        if: needs.ver.outputs.publish == 'yes'
+        if: needs.version-check.outputs.publish == 'yes'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           printenv SPARKLE_PRIVATE_KEY | grep -q . || { echo "::error::SPARKLE_PRIVATE_KEY is not visible to this repo"; exit 1; }
-          V="${{ needs.ver.outputs.version }}"
+          V="${{ needs.version-check.outputs.version }}"
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$V"
           sh "$SHIPYARD_SCRIPTS/sign_and_appcast.sh" --product zig --feed-dir dist \
             --channel-title "Zig for Mavericks" --version "$V" --pkg-url "$base/zig-$V.pkg" \
@@ -200,20 +205,20 @@ jobs:
             --channel-title "Zig for Mavericks (cross)" --version "$V" --pkg-url "$base/zig-cross-$V.pkg" \
             --notes-file dist/RELEASE_NOTES.md --pkg "dist/zig-cross-$V.pkg" --min-os 11.0
       - name: Unsigned stand-in feeds (never published)
-        if: needs.ver.outputs.publish != 'yes'
-        run: sh "$SHIPYARD_SCRIPTS/stand-in-feeds.sh" dist "${{ needs.ver.outputs.version }}"
+        if: needs.version-check.outputs.publish != 'yes'
+        run: sh "$SHIPYARD_SCRIPTS/stand-in-feeds.sh" dist "${{ needs.version-check.outputs.version }}"
       - name: Artifact conformance
         run: |
           set -eu
-          facts="$(sh "$SHIPYARD_SCRIPTS/artifact-facts.sh" dist "${{ needs.ver.outputs.version }}")"
+          facts="$(sh "$SHIPYARD_SCRIPTS/artifact-facts.sh" dist "${{ needs.version-check.outputs.version }}")"
           printf '%s\n' "$facts" | sh "$SHIPYARD_SCRIPTS/check-artifact-conformance.sh"
       - name: Each feed is an upgrade on its line
-        if: needs.ver.outputs.publish == 'yes'
+        if: needs.version-check.outputs.publish == 'yes'
         run: |
           set -eu
           for f in zig zig-cross; do
             sh "$SHIPYARD_SCRIPTS/assert_appcast_upgradeable.sh" --appcast "dist/$f.xml" \
-              --version "${{ needs.ver.outputs.version }}"
+              --version "${{ needs.version-check.outputs.version }}"
           done
       - uses: actions/upload-artifact@v7
         with:
@@ -227,15 +232,16 @@ jobs:
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh"
 
   modern-smoke:
-    needs: [ver, collect]
+    needs: [version-check, collect]
+    if: needs.version-check.outputs.publish == 'yes'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: Mavergreen/shipyard/.github/actions/install@v1
-      - name: Pin the version the ver job resolved
-        run: printf '%s\n' "${{ needs.ver.outputs.version }}" > VERSION
+      - name: Pin the version version-check resolved
+        run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - uses: actions/download-artifact@v8
         with: { name: mavergreen-zig, path: dist }
       - name: Install the pinned Longboat and the sdk109 that zig-cross requires
@@ -247,17 +253,17 @@ jobs:
           sudo /usr/local/mavergreen/longboat/bin/longboat sdk install 10.9
       - name: Install the run's own zig-cross pkg
         env:
-          ZIG_FULL_VERSION: ${{ needs.ver.outputs.version }}
+          ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
         run: sudo installer -pkg "dist/zig-cross-$ZIG_FULL_VERSION.pkg" -target /
       - name: Run the installed arm64 zig-cross (77, a skip, is a failure here)
         env:
-          ZIG_FULL_VERSION: ${{ needs.ver.outputs.version }}
+          ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
         run: |
           s=0; SMOKE_NO_SKIP=1 sh tests/smoke-cross.sh "$ZIG_FULL_VERSION" || s=$?
           [ "$s" -eq 0 ] || { echo "::error::tests/smoke-cross.sh exited $s (77, a skip, is a failure here)"; exit 1; }
 
   on-mavericks:
-    needs: [ver, build-cross, collect]
+    needs: [version-check, build-cross, collect]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -273,7 +279,7 @@ jobs:
       - uses: Mavergreen/shipyard/.github/actions/install@v1
       - name: Bring shipyard's scripts, VERSION and the pinned Longboat, clang-22 and ca-certs into the workspace the guest gets
         env:
-          ZIG_FULL_VERSION: ${{ needs.ver.outputs.version }}
+          ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
         run: |
           set -eu
           cp -R "$SHIPYARD_SCRIPTS" .shipyard-scripts
@@ -288,7 +294,7 @@ jobs:
       - name: Install zig on Mac OS X 10.9, smoke it, and run every compat-matrix program there
         uses: Mavergreen/mavericks-vm@v1
         env:
-          ZIG_FULL_VERSION: ${{ needs.ver.outputs.version }}
+          ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
         with:
           image-key: ${{ secrets.MAVERICKS_VM_KEY }}
           cpu: '4'
@@ -328,31 +334,35 @@ jobs:
             [ "$s" -eq 0 ] || { echo "the repo's tests failed on Mac OS X 10.9 with the installed zig (exit $s)"; exit 1; }
 
   scan:
-    needs: [ver, collect]
-    if: always() && needs.ver.outputs.publish == 'yes'
+    needs: [version-check, collect]
+    if: always() && needs.version-check.outputs.publish == 'yes'
     permissions: { actions: read, contents: read }
     uses: Mavergreen/shipyard/.github/workflows/scan-for-key.yml@v1
     with: { artifact: mavergreen-zig }
     secrets: { SPARKLE_PRIVATE_KEY: "${{ secrets.SPARKLE_PRIVATE_KEY }}" }
 
   publish:
-    needs: [ver, collect, scan, on-mavericks, modern-smoke]
-    if: needs.ver.outputs.publish == 'yes'
+    needs: [version-check, collect, scan, on-mavericks, modern-smoke]
+    if: needs.version-check.outputs.publish == 'yes'
     permissions: { contents: write }
     uses: Mavergreen/shipyard/.github/workflows/publish-release.yml@v1
-    with: { version: "${{ needs.ver.outputs.version }}", artifact: mavergreen-zig }
+    with:
+      version: "${{ needs.version-check.outputs.version }}"
+      product: zig
+      release-mode: "${{ needs.version-check.outputs.mode }}"
+      artifact: mavergreen-zig
 
   retry:
-    needs: [ver, publish]
+    needs: [version-check, publish]
     if: always() && needs.publish.result == 'failure'
     permissions: { contents: read, actions: write }
     uses: Mavergreen/shipyard/.github/workflows/retry-release.yml@v1
-    with: { version: "${{ needs.ver.outputs.version }}" }
+    with: { version: "${{ needs.version-check.outputs.version }}" }
 
   required:
     name: required (release)
     if: always()
-    needs: [ver, build-cross, build-native, collect, modern-smoke, on-mavericks, scan, publish, retry]
+    needs: [version-check, build-cross, build-native, collect, modern-smoke, on-mavericks, scan, publish, retry]
     runs-on: ubuntu-latest
     steps:
       - uses: Mavergreen/shipyard/.github/actions/required-gate@v1

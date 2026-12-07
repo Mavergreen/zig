@@ -19,7 +19,7 @@ nco="$(grep -c 'uses: actions/checkout@' "$W")"
 npc="$(grep -c 'persist-credentials: false' "$W")"
 [ "$nco" = "$npc" ] || fail "every checkout needs persist-credentials: false ($nco checkouts, $npc without persisted credentials)"
 
-for j in ver build-cross build-native collect modern-smoke on-mavericks scan publish retry required; do
+for j in version-check build-cross build-native collect modern-smoke on-mavericks scan publish retry required; do
   has_job "$j" || fail "release.yml has no $j job"
 done
 
@@ -47,17 +47,28 @@ grep -Eq '^ +dispatch-field: reconcile=true$' "$RC" \
   || fail "reconcile.yml must dispatch with dispatch-field: reconcile=true: the default, local_release=true, always cuts N+1, so a nightly dispatch after a release had landed would cut a duplicate"
 awk '/^  workflow_dispatch:/{p=1} p' "$W" | grep -Eq '^      reconcile:$' \
   || fail "release.yml's workflow_dispatch must take a reconcile input, which reconcile.yml sets"
-v="$(job ver)"
-printf '%s\n' "$v" | grep -q 'RECONCILE: \${{ inputs.reconcile }}' || fail "ver must read the reconcile input"
-printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "ver must give release-needed.sh a GH_TOKEN to read the releases"
+v="$(job version-check)"
+printf '%s\n' "$v" | grep -q 'RECONCILE: \${{ inputs.reconcile }}' || fail "version-check must read the reconcile input"
+printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "version-check must give release-needed.sh a GH_TOKEN to read the releases"
 gate="$(printf '%s\n' "$v" | awk '/if \[ "\$rel" = yes \] && \[ "\$RECONCILE" = true \]; then/{p=1} p{print} p && /^ *fi$/{exit}')"
 printf '%s\n' "$gate" | grep -q 'release-state.sh' && printf '%s\n' "$gate" | grep -q 'release-needed.sh" --digest "$digest"' \
   && printf '%s\n' "$gate" | grep -q 'PUBLISH) : ;;' && printf '%s\n' "$gate" | grep -q 'rel=no' \
-  || fail "ver must publish a reconcile=true run only when release-needed.sh still says PUBLISH for this tree's release-state.sh digest; otherwise a reconcile dispatch after a release landed cuts a duplicate"
+  || fail "version-check must publish a reconcile=true run only when release-needed.sh still says PUBLISH for this tree's release-state.sh digest; otherwise a reconcile dispatch after a release landed cuts a duplicate"
 out_at="$(printf '%s\n' "$v" | grep -n 'echo "release=\$rel"' | head -n 1 | cut -d: -f1)"
 gate_at="$(printf '%s\n' "$v" | grep -n 'release-needed.sh" --digest' | head -n 1 | cut -d: -f1)"
-[ -n "$out_at" ] && [ -n "$gate_at" ] && [ "$gate_at" -lt "$out_at" ] || fail "ver must apply the reconcile gate before it writes the release output"
+[ -n "$out_at" ] && [ -n "$gate_at" ] && [ "$gate_at" -lt "$out_at" ] || fail "version-check must apply the reconcile gate before it writes the release output"
 printf '%s\n' "$v" | grep -q 'effective_local_release=true' || fail "a reconcile=true run must resolve the version as a local_release (N+1) would"
+printf '%s\n' "$v" | grep -q 'release-version.sh" --product zig --mode "$mode"' \
+  || fail "version-check must derive the version with release-version.sh --product zig in the run's mode (check 40b)"
+printf '%s\n' "$v" | grep -q 'check-release-version.sh" --product zig --version "$full" --sha "$GITHUB_SHA"' \
+  && printf '%s\n' "$v" | grep -q -- '--mode "$mode" --publishing "$rel"' \
+  || fail "version-check must run check-release-version.sh on its version, mode and publish decision (check 40c)"
+p="$(job publish)"
+printf '%s\n' "$p" | grep -q 'product: zig' || fail "publish must pass product: zig, which publish-release.yml@v1 requires"
+printf '%s\n' "$p" | grep -q 'release-mode: "${{ needs.version-check.outputs.mode }}"' \
+  || fail "publish must pass version-check's mode as release-mode, so publish-release.yml re-derives the same version"
+job modern-smoke | grep -qx "    if: needs.version-check.outputs.publish == 'yes'" \
+  || fail "modern-smoke must run only when publish will (check 39): a run that ships nothing needs no arm64 smoke"
 
 needs build-native | grep -qx build-cross || fail "build-native must need build-cross: it builds with build-cross's host zig"
 bc="$(job build-cross)"
