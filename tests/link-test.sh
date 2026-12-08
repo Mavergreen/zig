@@ -41,7 +41,10 @@ clang22_for_host() {
   if [ -n "${CLANG22:-}" ]; then echo "$CLANG22"; return; fi
   # spec: github.com/Mavergreen/clang-22 releases -- the pkgs are mavericks-clang-22-{native,cross}-<version>.pkg
   sh "$SHIPYARD_SCRIPTS/fetch_product_pkg.sh" --asset "mavericks-clang-22-cross-$CLANG_VERSION.pkg" \
-    clang22-cross "$CLANG_VERSION" "$T/mavergreen/clang22-cross"
+    clang22-cross "$CLANG_VERSION" "$T/mavergreen/clang22-cross" >&2 || return 1
+  # spec: github.com/Mavergreen/clang-22 releases -- clang22-cross's SDKs -> ../sdk10-9/SDKs, its sibling
+  staged_sdk10_9_beside "$T/mavergreen" || return 1
+  echo "$T/mavergreen/clang22-cross"
 }
 
 dylibs() { "$OTOOL" -L "$1" | awk 'NR > 1 { print $1 }'; }

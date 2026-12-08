@@ -9,6 +9,8 @@
 #            shipped it: shipyard's fetched pin, SDKSettings.plist and no SDKSettings.json.
 #            With json, that SDK is fetch_sdk.sh's sibling with SDKSettings.json; with nosdk, DIR has no sdk10-9.
 #            With ZIG set, prints $ZIG (an installed zig, which has its own sdk10-9).
+#          staged_sdk10_9_beside DIR [json]     lays out DIR/sdk10-9/SDKs/MacOSX10.9.sdk as above, unless DIR has one,
+#            for a product unpacked into DIR (clang22-cross) whose SDKs -> ../sdk10-9/SDKs.
 #          staged_sdk10_9 [json]     prints that pinned 10.9 SDK (json: the sibling with SDKSettings.json).
 #          floor FILE / sdk FILE     the minos / sdk a Mach-O records (LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX).
 
@@ -52,12 +54,15 @@ staged_zig_prefix() {
   (cd "$STAGED_PREFIX" && pax -rwl bin lib "$1/$_short") 2>/dev/null \
     || (cd "$STAGED_PREFIX" && cp -R bin lib "$1/$_short/")
   ln -s ../sdk10-9/SDKs "$1/$_short/SDKs"
-  if [ "${2:-}" != nosdk ]; then
-    _sdk="$(staged_sdk10_9 "${2:-}")" || { echo "FATAL: no pinned Mac OS X 10.9 SDK" >&2; return 1; }
-    mkdir -p "$1/sdk10-9/SDKs"
-    ln -s "$_sdk" "$1/sdk10-9/SDKs/MacOSX10.9.sdk"
-  fi
+  if [ "${2:-}" != nosdk ]; then staged_sdk10_9_beside "$1" "${2:-}" || return 1; fi
   echo "$1/$_short/bin/zig"
+}
+
+staged_sdk10_9_beside() {
+  [ -e "$1/sdk10-9/SDKs/MacOSX10.9.sdk" ] && return 0
+  _sdk="$(staged_sdk10_9 "${2:-}")" || { echo "FATAL: no pinned Mac OS X 10.9 SDK" >&2; return 1; }
+  mkdir -p "$1/sdk10-9/SDKs"
+  ln -s "$_sdk" "$1/sdk10-9/SDKs/MacOSX10.9.sdk"
 }
 
 floor() {
