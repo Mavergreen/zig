@@ -40,6 +40,37 @@ zig2.c and stops at the zig2 link after 12 minutes, on exactly those four libc f
 Recaulk's to back-fill; nothing here works around them. Recaulk 20261104.1, the pin since, back-fills
 all four.
 
+## Build equivalence: Linux-built against macOS-built (2026-12-08)
+
+When the build moved from macOS runners to Linux (`release.yml`'s build-host, build-native, build-cross,
+collect), the Linux pkgs of run 47956340784 were compared file by file (path, mode, symlink target,
+SHA-256 of every payload file, both components' scripts and PackageInfo, the Distribution) with the
+released 0.17.1-mavericks.23 pkgs, built on macos-26 from clang-22 .33. Every difference, and its cause:
+
+- **`SDKs` link, the preinstall's requirement, `mavergreen.plist`'s requires, and std's
+  `mavericks_sdk_path`** (`lib/zig/std/zig/system/darwin.zig`): `sdk109` became `sdk10-9`, the 10.9
+  SDK's family name, which clang-22 .38's toolchains require. That rename is deliberate and in the
+  release notes, not an effect of the move.
+- **`lib/mavergreen/BUILD-INFO`**: `inputs=` digests the patches and pins, which changed (0009, the
+  regenerated patches, the clang-22 and Longboat pins).
+- **`mavergreen-base.pkg` and `generator-version`**: shipyard v1.0.1030 and stevedore 20261207.1 instead
+  of v1.0.971 and 20261027.1; both move with shipyard `@v1`, not with the build host.
+- **Native `bin/zig`** (x86_64, Mac OS X 10.9): the same minos and sdk (10.9/10.9), the same three dylibs
+  (libSystem, libc++abi, CoreFoundation), the same 384 imported symbols, and `__text` within 16 bytes.
+  It differs in the build paths Zig embeds (`/Users/runner/...` became `/home/runner/...`, and the cache
+  hashes) and in clang-22 .38's LLVM libraries instead of .33's.
+- **Arm64 `bin/zig`** (`aarch64-macos.11.0`): the same minos and sdk (11.0/11.3) and the same dylibs
+  (libSystem, libz). `__text` grows 2.5 MB (2.9%). Among imports, `___chkstk_darwin` is gone, and
+  `_dyld_get_image_header_containing_address` and `_dyld_image_path_containing_address`, both in macOS 11,
+  are new. The cause is that Zig's CMake bootstrap compiled this zig's C++ (Zig's LLVM glue, and clang's
+  and lld's drivers) with Apple clang, and now the host zig's clang compiles it, with Zig's bundled
+  libc++ and libunwind as before.
+- **The updaters**: byte for byte the same.
+
+Run 47947231685, an earlier one, also shipped a stray `lib/zig/std/Target.zig.~1~`: GNU patch keeps a
+numbered backup when a hunk applies at an offset. The patches were regenerated to apply exactly, and
+shipyard's `apply_patches.sh` (v1.0.1031 on) passes GNU patch `--no-backup-if-mismatch` itself.
+
 ## 0001-macos-x86_64-floor-10.9.patch
 
 **What.** Two hunks, both for x86_64 macOS only.
