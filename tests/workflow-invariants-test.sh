@@ -50,18 +50,13 @@ grep -Eq '^ +dispatch-field: reconcile=true$' "$RC" \
 awk '/^  workflow_dispatch:/{p=1} p' "$W" | grep -Eq '^      reconcile:$' \
   || fail "release.yml's workflow_dispatch must take a reconcile input, which reconcile.yml sets"
 v="$(job version-check)"
-printf '%s\n' "$v" | grep -q 'RECONCILE: \${{ inputs.reconcile }}' || fail "version-check must read the reconcile input"
-printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "version-check must give release-needed.sh a GH_TOKEN to read the releases"
-gate="$(printf '%s\n' "$v" | awk '/if \[ "\$rel" = yes \] && \[ "\$RECONCILE" = true \]; then/{p=1} p{print} p && /^ *fi$/{exit}')"
-printf '%s\n' "$gate" | grep -q 'release-state.sh' && printf '%s\n' "$gate" | grep -q 'release-needed.sh" --digest "$digest"' \
-  && printf '%s\n' "$gate" | grep -q 'PUBLISH) : ;;' && printf '%s\n' "$gate" | grep -q 'rel=no' \
-  || fail "version-check must publish a reconcile=true run only when release-needed.sh still says PUBLISH for this tree's release-state.sh digest; otherwise a reconcile dispatch after a release landed cuts a duplicate"
-out_at="$(printf '%s\n' "$v" | grep -n 'echo "release=\$rel"' | head -n 1 | cut -d: -f1)"
-gate_at="$(printf '%s\n' "$v" | grep -n 'release-needed.sh" --digest' | head -n 1 | cut -d: -f1)"
-[ -n "$out_at" ] && [ -n "$gate_at" ] && [ "$gate_at" -lt "$out_at" ] || fail "version-check must apply the reconcile gate before it writes the release output"
-printf '%s\n' "$v" | grep -q 'effective_local_release=true' || fail "a reconcile=true run must resolve the version as a local_release (N+1) would"
-printf '%s\n' "$v" | grep -q 'release-version.sh" --product zig --mode "$mode"' \
-  || fail "version-check must derive the version with release-version.sh --product zig in the run's mode (check 40b)"
+printf '%s\n' "$v" | grep -q 'GH_TOKEN: \${{ github.token }}' || fail "version-check must give release-decision.sh a GH_TOKEN to read the releases"
+# spec: shipyard release-decision.sh (QUEUE 230) -- one decision for push, dispatch and reconcile: a reconcile=true run
+#       leaves local_release unset, so it publishes only a declared state or own code no release carries yet
+printf '%s\n' "$v" | grep -q 'release-decision.sh" --product zig' \
+  || fail "version-check must decide with release-decision.sh --product zig, which gates a reconcile dispatch like a push"
+[ ! -f "$ROOT/.github/workflows/repackage-on-ingredient-bump.yml" ] \
+  || fail "repackage-on-ingredient-bump.yml dispatches a second publisher for a pin bump the push already publishes"
 printf '%s\n' "$v" | grep -q 'check-release-version.sh" --product zig --version "$full" --sha "$GITHUB_SHA"' \
   && printf '%s\n' "$v" | grep -q -- '--mode "$mode" --publishing "$rel"' \
   || fail "version-check must run check-release-version.sh on its version, mode and publish decision (check 40c)"
