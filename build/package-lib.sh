@@ -2,9 +2,9 @@
 #   usage: . build/package-lib.sh; package_variant native|cross     packages the staged zig (native: build-native.sh's
 #          x86_64 10.9 zig; cross: build-host-zig.sh's arm64 zig-cross) with its updater into dist/<short>-<FULL>.pkg,
 #          and records dist/build-info-<variant>.txt. variant_requires VARIANT prints the products its pkg requires.
-# spec: PORT.md 0002-macos-x86_64-pinned-sdk.patch -- both trees link SDKs to ../sdk109/SDKs and every 10.9 target
-#       compiles against that SDK, so each preinstall refuses a volume without sdk109
-variant_requires() { case "$1" in native|cross) echo sdk109 ;; esac; }
+# spec: PORT.md 0002-macos-x86_64-pinned-sdk.patch -- both trees link SDKs to ../sdk10-9/SDKs and every 10.9 target
+#       compiles against that SDK, so each preinstall refuses a volume without sdk10-9
+variant_requires() { case "$1" in native|cross) echo sdk10-9 ;; esac; }
 package_variant() {
   v="$1"
   ZIG_VARIANT="$v"; export ZIG_VARIANT

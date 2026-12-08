@@ -11,8 +11,8 @@ staged_zig_init sdk-test
 . "$ROOT/build/msc.sh"
 ZIG="$(staged_zig_prefix "$T/with-sdk")"
 cp "$HERE/fixtures/sdk-version.c" "$HERE/fixtures/cf.c" "$HERE/fixtures/hello.zig" "$T/"
-SDK109="$T/with-sdk/sdk109/SDKs/MacOSX10.9.sdk"
-[ -z "$ZIG_GIVEN" ] || SDK109=/usr/local/mavergreen/sdk109/SDKs/MacOSX10.9.sdk
+SDK10_9="$T/with-sdk/sdk10-9/SDKs/MacOSX10.9.sdk"
+[ -z "$ZIG_GIVEN" ] || SDK10_9=/usr/local/mavergreen/sdk10-9/SDKs/MacOSX10.9.sdk
 MISSING="error: the Mac OS X 10.9 SDK is not installed; run: sudo longboat sdk install 10.9"
 
 sdk_pinned() {
@@ -29,7 +29,7 @@ sdk_pinned() {
 sysroot_override() {
   other="$T/other/MacOSX10.9.sdk"
   mkdir -p "$other/usr/include"
-  for e in "$SDK109"/usr/include/*; do ln -s "$e" "$other/usr/include/"; done
+  for e in "$SDK10_9"/usr/include/*; do ln -s "$e" "$other/usr/include/"; done
   rm "$other/usr/include/AvailabilityMacros.h"
   printf '#define MAC_OS_X_VERSION_MAX_ALLOWED 101000\n' > "$other/usr/include/AvailabilityMacros.h"
   if (cd "$T" && SDKROOT="$other" "$ZIG" cc -target x86_64-macos -c -o sdkroot.o sdk-version.c) 2>"$T/sdkroot.err"; then
@@ -61,47 +61,47 @@ missing_sdk_message() {
   [ "$s" != 10.9 ] || { echo "FAIL missing_sdk_message: an explicit x86_64-macos.13.0 target must not record the 10.9 SDK"; return 1; }
 }
 
-longboat_sdk109() {
-  [ -z "$ZIG_GIVEN" ] || { echo "SKIP longboat_sdk109: ZIG names an installed zig, whose sdk109 this test does not lay out"; return 77; }
-  [ ! -e "$SDK109/SDKSettings.json" ] && [ -f "$SDK109/SDKSettings.plist" ] \
-    || { echo "FAIL longboat_sdk109: the staged sdk109 must be laid out as Longboat installs it, SDKSettings.plist and no SDKSettings.json"; return 1; }
+plist_only_sdk() {
+  [ -z "$ZIG_GIVEN" ] || { echo "SKIP plist_only_sdk: ZIG names an installed zig, whose sdk10-9 this test does not lay out"; return 77; }
+  [ ! -e "$SDK10_9/SDKSettings.json" ] && [ -f "$SDK10_9/SDKSettings.plist" ] \
+    || { echo "FAIL plist_only_sdk: the staged sdk10-9 must be laid out as Apple shipped it, SDKSettings.plist and no SDKSettings.json"; return 1; }
   lb="$(staged_zig_prefix "$T/longboat" nosdk)"
-  sdk="$T/longboat/sdk109/SDKs/MacOSX10.9.sdk"
+  sdk="$T/longboat/sdk10-9/SDKs/MacOSX10.9.sdk"
   mkdir -p "$sdk"
-  cp "$SDK109/SDKSettings.plist" "$sdk/"
-  ln -s "$SDK109/usr" "$sdk/usr"; ln -s "$SDK109/System" "$sdk/System"
+  cp "$SDK10_9/SDKSettings.plist" "$sdk/"
+  ln -s "$SDK10_9/usr" "$sdk/usr"; ln -s "$SDK10_9/System" "$sdk/System"
   (cd "$T" && "$lb" cc -target x86_64-macos -o lb-cc sdk-version.c) 2>"$T/lb.err" \
-    || { echo "FAIL longboat_sdk109: zig cc must find an sdk109 laid out as Longboat's (no SDKSettings.json); stderr was:"; cat "$T/lb.err"; return 1; }
+    || { echo "FAIL plist_only_sdk: zig cc must find an sdk10-9 laid out as Apple shipped it (no SDKSettings.json); stderr was:"; cat "$T/lb.err"; return 1; }
   (cd "$T" && "$lb" build-exe -target x86_64-macos -femit-bin=lb-zig hello.zig) 2>"$T/lb.err" \
-    || { echo "FAIL longboat_sdk109: zig build-exe must find an sdk109 laid out as Longboat's (no SDKSettings.json); stderr was:"; cat "$T/lb.err"; return 1; }
+    || { echo "FAIL plist_only_sdk: zig build-exe must find an sdk10-9 laid out as Apple shipped it (no SDKSettings.json); stderr was:"; cat "$T/lb.err"; return 1; }
   for p in lb-cc lb-zig; do
     s="$(sdk "$T/$p")"
-    [ "$s" = 10.9 ] || { echo "FAIL longboat_sdk109: $p must record SDKSettings.plist's Version, sdk 10.9, got '$s'"; return 1; }
+    [ "$s" = 10.9 ] || { echo "FAIL plist_only_sdk: $p must record SDKSettings.plist's Version, sdk 10.9, got '$s'"; return 1; }
   done
-  (cd "$T" && "$ZIG" build-exe -target x86_64-macos --sysroot "$SDK109" -femit-bin=lb-sysroot hello.zig) 2>"$T/lb.err" \
-    || { echo "FAIL longboat_sdk109: --sysroot naming a 10.9 SDK with no SDKSettings.json must link; stderr was:"; cat "$T/lb.err"; return 1; }
+  (cd "$T" && "$ZIG" build-exe -target x86_64-macos --sysroot "$SDK10_9" -femit-bin=lb-sysroot hello.zig) 2>"$T/lb.err" \
+    || { echo "FAIL plist_only_sdk: --sysroot naming a 10.9 SDK with no SDKSettings.json must link; stderr was:"; cat "$T/lb.err"; return 1; }
   s="$(sdk "$T/lb-sysroot")"
-  [ "$s" = 10.9 ] || { echo "FAIL longboat_sdk109: --sysroot's plist-only SDK must record sdk 10.9, got '$s'"; return 1; }
+  [ "$s" = 10.9 ] || { echo "FAIL plist_only_sdk: --sysroot's plist-only SDK must record sdk 10.9, got '$s'"; return 1; }
 }
 
 sdk_with_json() {
-  [ -z "$ZIG_GIVEN" ] || { echo "SKIP sdk_with_json: ZIG names an installed zig, whose sdk109 this test does not lay out"; return 77; }
+  [ -z "$ZIG_GIVEN" ] || { echo "SKIP sdk_with_json: ZIG names an installed zig, whose sdk10-9 this test does not lay out"; return 77; }
   js="$(staged_zig_prefix "$T/json" json)"
-  [ -f "$T/json/sdk109/SDKs/MacOSX10.9.sdk/SDKSettings.json" ] \
+  [ -f "$T/json/sdk10-9/SDKs/MacOSX10.9.sdk/SDKSettings.json" ] \
     || { echo "FAIL sdk_with_json: fetch_sdk.sh's sibling must carry SDKSettings.json"; return 1; }
   (cd "$T" && "$js" build-exe -target x86_64-macos -femit-bin=json-zig hello.zig) \
-    || { echo "FAIL sdk_with_json: an sdk109 with SDKSettings.json must still serve a 10.9 target"; return 1; }
+    || { echo "FAIL sdk_with_json: an sdk10-9 with SDKSettings.json must still serve a 10.9 target"; return 1; }
   s="$(sdk "$T/json-zig")"
-  [ "$s" = 10.9 ] || { echo "FAIL sdk_with_json: an sdk109 with SDKSettings.json must record sdk 10.9, got '$s'"; return 1; }
+  [ "$s" = 10.9 ] || { echo "FAIL sdk_with_json: an sdk10-9 with SDKSettings.json must record sdk 10.9, got '$s'"; return 1; }
 }
 
 bad_plist() {
-  [ -z "$ZIG_GIVEN" ] || { echo "SKIP bad_plist: ZIG names an installed zig, whose sdk109 this test does not lay out"; return 77; }
+  [ -z "$ZIG_GIVEN" ] || { echo "SKIP bad_plist: ZIG names an installed zig, whose sdk10-9 this test does not lay out"; return 77; }
   bp="$(staged_zig_prefix "$T/bad" nosdk)"
-  sdk="$T/bad/sdk109/SDKs/MacOSX10.9.sdk"
+  sdk="$T/bad/sdk10-9/SDKs/MacOSX10.9.sdk"
   mkdir -p "$sdk"
-  ln -s "$SDK109/usr" "$sdk/usr"; ln -s "$SDK109/System" "$sdk/System"
-  plist="$SDK109/SDKSettings.plist"
+  ln -s "$SDK10_9/usr" "$sdk/usr"; ln -s "$SDK10_9/System" "$sdk/System"
+  plist="$SDK10_9/SDKSettings.plist"
   for how in no-version nested-only not-a-string two-versions bad-number binary no-plist; do
     rm -f "$sdk/SDKSettings.plist"
     case "$how" in
@@ -117,7 +117,7 @@ bad_plist() {
     zrc=0
     (cd "$T" && "$bp" build-exe -target x86_64-macos -femit-bin=bad hello.zig) >/dev/null 2>"$T/bad.err" || zrc=$?
     [ "$zrc" -ne 0 ] && [ "$(cat "$T/bad.err")" = "$MISSING" ] \
-      || { echo "FAIL bad_plist: an sdk109 with no SDKSettings.json and a $how SDKSettings.plist must fail closed with exactly '$MISSING'; exit $zrc, stderr was:"; cat "$T/bad.err"; return 1; }
+      || { echo "FAIL bad_plist: an sdk10-9 with no SDKSettings.json and a $how SDKSettings.plist must fail closed with exactly '$MISSING'; exit $zrc, stderr was:"; cat "$T/bad.err"; return 1; }
   done
 }
 
@@ -148,8 +148,8 @@ framework_link() {
   (cd "$T" && "$ZIG" cc -target x86_64-macos -framework CoreFoundation -o cf cf.c) \
     || { echo "FAIL framework_link: zig cc -framework CoreFoundation must link against the 10.9 SDK's CoreFoundation"; return 1; }
   cf=/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
-  want="$(stub_version "$SDK109/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" "$cf")"
-  [ -n "$want" ] || { echo "FAIL framework_link: neither a binary stub nor a .tbd in $SDK109's CoreFoundation.framework names $cf's current version"; return 1; }
+  want="$(stub_version "$SDK10_9/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" "$cf")"
+  [ -n "$want" ] || { echo "FAIL framework_link: neither a binary stub nor a .tbd in $SDK10_9's CoreFoundation.framework names $cf's current version"; return 1; }
   got="$(dylib_version "$T/cf" "$cf")"
   [ "$got" = "$want" ] \
     || { echo "FAIL framework_link: CoreFoundation must be linked from the 10.9 SDK's stub (current version $want), got '$got'"; return 1; }
@@ -170,7 +170,7 @@ native_on_109() {
 }
 
 failed=0; ran=0
-for tcase in sdk_pinned longboat_sdk109 sdk_with_json bad_plist sysroot_override missing_sdk_message tbd_version framework_link native_on_109; do
+for tcase in sdk_pinned plist_only_sdk sdk_with_json bad_plist sysroot_override missing_sdk_message tbd_version framework_link native_on_109; do
   rc=0; "$tcase" || rc=$?
   case "$rc" in
     0) echo "ok $tcase"; ran=$((ran + 1)) ;;

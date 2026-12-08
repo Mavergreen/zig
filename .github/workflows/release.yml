@@ -260,7 +260,7 @@ jobs:
         run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - uses: actions/download-artifact@v8
         with: { name: mavergreen-zig, path: dist }
-      - name: Install the pinned Longboat and the sdk109 that zig-cross requires
+      - name: Install the pinned Longboat and the sdk10-9 that zig-cross requires
         run: |
           set -eu
           lb="$(tr -d '[:space:]' < components/longboat/version)"

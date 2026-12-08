@@ -74,7 +74,7 @@ deployment target (then set it at build time instead of patching).
 **What.** A Mac OS X 10.9 target (x86_64 macOS with a floor below 11.0, `src/mavergreen.zig`'s
 `isMavericksTarget`) compiles and links against one SDK: `--sysroot` when given, else `SDKROOT` when
 set, else the installed `<prefix>/SDKs/MacOSX10.9.sdk` (`<zig lib dir>/../../SDKs`, which the pkg
-links to `../sdk109/SDKs`).
+links to `../sdk10-9/SDKs`).
 - `Compilation.create` makes that SDK the libc installation: its `usr/include` for headers, its
   `System/Library/Frameworks` for `-iframework`, its `usr/lib` for libSystem, its `SDKSettings.json`
   (or, when it has none, its `SDKSettings.plist`) for the SDK version the linker records, and the SDK
@@ -82,7 +82,8 @@ links to `../sdk109/SDKs`).
 - `main.zig`'s `createModule` searches the SDK's `usr/lib` and `System/Library/Frameworks` after the
   user's `-L` and `-F`, as ld64 searches `-syslibroot`'s, so `-framework CoreFoundation` and `-lz`
   resolve there, and skips the native-path detection that asks xcrun.
-- Longboat's `sdk109` is Apple's 10.9 SDK as shipped: `SDKSettings.plist` and no `SDKSettings.json`.
+- Apple's 10.9 SDK as shipped has `SDKSettings.plist` and no `SDKSettings.json`, and so did the one
+  Longboat installed before 20261129.1. Longboat's `sdk10-9` (20261129.1 on) adds an `SDKSettings.json`.
   A 10.9 target's SDK with no `SDKSettings.json` (the installed one, `--sysroot`'s or `SDKROOT`'s)
   gives the linker the `Version` of its `SDKSettings.plist`, read by `src/mavergreen.zig`'s
   `plistSdkVersion`. That is a strict text scan, not a plist parser: it takes the `<string>` after the
@@ -104,7 +105,7 @@ links to `../sdk109/SDKs`).
   (libSystem's `/usr/lib/system/*`) is reached through its umbrella, so a program records
   `/usr/lib/libSystem.B.dylib` and not its parts; a missing re-exported library is an error
   rather than a crash.
-- For a 10.9 target, an SDK whose stubs are `.tbd` (a user's `--sysroot`, `SDKROOT`, or an `sdk109`
+- For a 10.9 target, an SDK whose stubs are `.tbd` (a user's `--sysroot`, `SDKROOT`, or an `sdk10-9`
   laid out that way) links the same: a `.tbd` whose `parent-umbrella` names the umbrella that
   re-exports it (ld64's name for it, the install name's leaf without `lib` and its suffix: `System`
   for `/usr/lib/libSystem.B.dylib`) is reached through that umbrella, as `LC_SUB_FRAMEWORK` is.
@@ -119,13 +120,13 @@ built against Zig's bundled headers (or the runner's SDK) records sdk 27.0 and c
 post-10.9 declaration that fails only on the target. Upstream uses an SDK only when xcrun names one
 for a native target; on 10.9 with the Command Line Tools, xcrun exits 0 with an empty path, and Zig
 then used `""` as the SDK ("failed to find library 'System'", `/SDKSettings.json`), and with Xcode
-it names the 10.10 SDK. The plist, because the SDK users have is Longboat's, which like Apple's has no
+it names the 10.10 SDK. The plist, because the SDK users had was Longboat's before 20261129.1, which like Apple's has no
 `SDKSettings.json`: an earlier 0002 required one, and the shipped Zig refused every 10.9 compile ("not
 installed") for everyone, while the tests passed on shipyard's JSON-carrying sibling. Reading the
 plist's own `Version`, rather than hard-coding 10.9, keeps the SDK as Apple shipped it and records the
 version of whatever plist-only SDK a user's `--sysroot` names; failing closed on anything unexpected
 keeps a version the linker could misrecord out of every binary. The SDK is never copied into the
-Zig tree: like clang-22's, it is the `sdk109` product's, so one `sudo longboat sdk install 10.9`
+Zig tree: like clang-22's, it is the `sdk10-9` product's, so one `sudo longboat sdk install 10.9`
 serves every toolchain. Stubs because the family keeps the SDK as Apple shipped it; `.tbd` too,
 because the SDK a user names with `--sysroot` or `SDKROOT` can have either.
 
@@ -134,17 +135,18 @@ libSystem and frameworks, whether or not the Command Line Tools or Xcode are ins
 user's `--sysroot` or `SDKROOT` wins over the installed SDK. A missing SDK is one line naming the
 fix, never a cascade of missing headers. An explicit `x86_64-macos.11.0` or later, `aarch64-macos`
 and Apple Silicon's `native` are upstream's: no 10.9 SDK, and no error without one.
-An `sdk109` laid out as Longboat installs it (plist, no JSON) serves a 10.9 target and records sdk
-10.9, and one with `SDKSettings.json` still does. `tests/sdk-test.sh` holds these: the tests' staged
-`sdk109` is the plain pinned SDK (`longboat_sdk109`), `sdk_with_json` keeps the JSON case, and
+A 10.9 SDK as Apple shipped it (plist, no JSON) serves a 10.9 target and records sdk 10.9, and one
+with `SDKSettings.json` still does. `tests/sdk-test.sh` holds these: the tests' staged `sdk10-9` is
+the plain pinned SDK (`plist_only_sdk`), `sdk_with_json` keeps the JSON case, and
 `bad_plist` the refusals. A trivial 10.9 program records only `/usr/lib/libSystem.B.dylib`, against
 the pinned SDK's binary stubs and against a `.tbd` SDK made from them by clang22's `llvm-readtapi
 -stubify`: `tests/link-test.sh`'s `trivial_load_commands` and `tbd_sdk_load_commands`.
 
 **Reconsider** when Zig grows a configurable default SDK or deployment target per toolchain build,
 or when the family stops pinning 10.9's SDK. Offer the three stub-library fixes upstream.
-Exit for the plist reading: once Longboat's `sdk109` installs an `SDKSettings.json` (a shipyard
-change), and every supported Longboat installs one, drop `plistSdkVersion` and require the JSON again.
+Exit for the plist reading: every `sdk10-9` Longboat installs has an `SDKSettings.json`, and both pkgs
+require `sdk10-9`, so only a plist-only SDK a user names with `--sysroot` or `SDKROOT` still needs
+it. Drop `plistSdkVersion` and require the JSON again once that case is not worth keeping.
 
 ## 0003-macos-x86_64-recaulk-libcxx.patch
 
@@ -335,7 +337,7 @@ wrappers do not retire it: its subdirectory headers, and anyone else's, still ne
 **What.** std gives a Mac OS X 10.9 target the SDK the compiler uses (0002), not xcrun's.
 - `std.zig.system.darwin.isMavericksTarget` is 0002's rule: x86_64 macOS with a floor below 11.0.
 - `std.zig.system.darwin.mavericksSdk(gpa, io, sdkroot)` returns `sdkroot` when non-empty, otherwise
-  Longboat's `/usr/local/mavergreen/sdk109/SDKs/MacOSX10.9.sdk` when it exists, and null otherwise.
+  Longboat's `/usr/local/mavergreen/sdk10-9/SDKs/MacOSX10.9.sdk` when it exists, and null otherwise.
 - `getSdk` uses it for such a target, with the process's `SDKROOT`.
 - `LibCInstallation.findNative` uses it too, with the `SDKROOT` of its `environ_map`, and for such a
   target skips the `xcode-select` precondition, which only guards xcrun.
@@ -354,7 +356,7 @@ on 10.9 and (through `tests/smoke-cross.sh`, in CI) on Apple Silicon, where xcru
 
 **Reconsider** with 0002. std cannot see where the running Zig is installed, so it names Longboat's
 path where the compiler finds the SDK beside its own prefix. Both resolve to the same SDK in every
-installed Zig for Mavericks, whose pkg requires sdk109. The rule is written twice, in std and in
+installed Zig for Mavericks, whose pkg requires sdk10-9. The rule is written twice, in std and in
 `src/mavergreen.zig`, so that this patch changes only `lib/` and needs no compiler rebuild to verify.
 Fold the compiler's copy into std's when 0002 is next touched.
 

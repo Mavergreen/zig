@@ -87,7 +87,7 @@
          try base.setDarwinSdkVersion(version);
      }
  
-+    /// Zig for Mavericks: Apple's 10.9 SDK, as Longboat's sdk109 installs it, has no SDKSettings.json;
++    /// Zig for Mavericks: Apple's 10.9 SDK as shipped has no SDKSettings.json;
 +    /// the `Version` in its SDKSettings.plist is the SDK version.
 +    fn loadMavericksSdkPlist(base: *File, sdk_settings_path: Path) Error!void {
 +        const comp = base.comp;
@@ -344,7 +344,7 @@
 +    const sdk = try std.fs.path.resolveAlloc(arena, &.{
 +        dirs.cwd, dirs.zig_lib.path orelse ".", "..", "..", "SDKs", "MacOSX10.9.sdk",
 +    });
-+    // Longboat's sdk109 is Apple's 10.9 SDK, with SDKSettings.plist and no SDKSettings.json. An
++    // Apple's 10.9 SDK as shipped has SDKSettings.plist and no SDKSettings.json. An
 +    // SDK whose settings name no version for the linker to record is not installed for this
 +    // Zig's purposes.
 +    const json = try std.fs.path.join(arena, &.{ sdk, "SDKSettings.json" });

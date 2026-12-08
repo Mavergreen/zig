@@ -88,7 +88,7 @@ if [ "$ARCH" = x86_64 ]; then
 fi
 
 lay_out_mavergreen "$STAGE/lib/mavergreen"
-ln -s ../sdk109/SDKs "$STAGE/SDKs"
+ln -s ../sdk10-9/SDKs "$STAGE/SDKs"
 echo "$BUILD_INFO" > "$STAGE/lib/mavergreen/BUILD-INFO"
 
 echo "build-native: zig $ZIG_VERSION for x86_64-macos.10.9 built by $BUILDER, staged in $(( $(date +%s) - started ))s" >&2

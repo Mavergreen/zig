@@ -3,7 +3,7 @@
 #   usage: pkg-payload-test.sh [zig|zig-cross]...     checks each named product's dist/<short>-<FULL>.pkg (default:
 #          both; PKG_DIR overrides dist/): the product component's payload is only usr/local/mavergreen/<short>/,
 #          the registry's updater app and its LaunchAgent; the manifest names the product and group zig; the
-#          preinstall refuses a target volume without sdk109 and accepts one with it; dev.mavergreen.base is the
+#          preinstall refuses a target volume without sdk10-9 and accepts one with it; dev.mavergreen.base is the
 #          archive's first component. A product with no pkg is a SKIP line; SKIP (77) when no product was checked.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
@@ -48,7 +48,7 @@ check_pkg() {
   pl="$t/pl"
   rd payload "$t/x" "$id" "$pl" "./usr/local/mavergreen/$short/SDKs" >/dev/null || fail "pkg_read.sh cannot unpack $short's SDKs link"
   l="$(readlink "$pl/usr/local/mavergreen/$short/SDKs" 2>/dev/null || true)"
-  [ "$l" = ../sdk109/SDKs ] || fail "usr/local/mavergreen/$short/SDKs must link to ../sdk109/SDKs, not '$l'"
+  [ "$l" = ../sdk10-9/SDKs ] || fail "usr/local/mavergreen/$short/SDKs must link to ../sdk10-9/SDKs, not '$l'"
   for kv in "product=$short" "group=zig" "identifier=$id" "name=Zig for Mavericks"; do
     got="$(rd plist "$t/x" "${kv%%=*}" 2>/dev/null || true)"
     [ "$got" = "${kv#*=}" ] || fail "the manifest's ${kv%%=*} must be '${kv#*=}', not '$got'"
@@ -57,12 +57,12 @@ check_pkg() {
   [ -f "$pre" ] || { fail "no preinstall in $comp"; return; }
   mkdir -p "$t/vol/usr/local/mavergreen"
   if sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1; then
-    fail "the preinstall must refuse a volume without sdk109"
+    fail "the preinstall must refuse a volume without sdk10-9"
   else
-    grep -q 'needs sdk109 installed first' "$t/pre.out" || fail "the preinstall's refusal must name sdk109: $(cat "$t/pre.out")"
+    grep -q 'needs sdk10-9 installed first' "$t/pre.out" || fail "the preinstall's refusal must name sdk10-9: $(cat "$t/pre.out")"
   fi
-  mkdir -p "$t/vol/usr/local/mavergreen/sdk109"; : > "$t/vol/usr/local/mavergreen/sdk109/mavergreen.plist"
-  sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1 || fail "the preinstall must accept a volume with sdk109: $(cat "$t/pre.out")"
+  mkdir -p "$t/vol/usr/local/mavergreen/sdk10-9"; : > "$t/vol/usr/local/mavergreen/sdk10-9/mavergreen.plist"
+  sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1 || fail "the preinstall must accept a volume with sdk10-9: $(cat "$t/pre.out")"
 }
 
 for short in "$@"; do

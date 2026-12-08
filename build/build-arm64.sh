@@ -71,7 +71,7 @@ set -- "-Dcompiler-libc=$LIBC_FILE" --search-prefix "$LLVM"
 
 [ -f "$STAGE/bin/zig" ] && [ -d "$STAGE/lib/zig/std" ] || { echo "FATAL: zig build left no bin/zig and lib/zig/ in $STAGE" >&2; exit 1; }
 lay_out_mavergreen "$STAGE/lib/mavergreen"
-ln -s ../sdk109/SDKs "$STAGE/SDKs"
+ln -s ../sdk10-9/SDKs "$STAGE/SDKs"
 echo "$BUILD_INFO" > "$STAGE/lib/mavergreen/BUILD-INFO"
 
 echo "build-arm64: zig $ZIG_VERSION for aarch64-macos.11.0 built by $BUILDER, staged in $(( $(date +%s) - started ))s" >&2

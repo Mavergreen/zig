@@ -5,11 +5,11 @@
 #            on 10.9, whose own are Command Line Tools stubs) and T (a fresh temporary directory, removed on
 #            exit, with Zig's caches inside); unsets SDKROOT. SKIPs (exit 77) when nothing is staged and ZIG is unset.
 #          staged_zig_prefix DIR [nosdk|json]     prints a zig laid out as installed: DIR/<short>/ hard-linked from the
-#            staged prefix, its SDKs -> ../sdk109/SDKs, and DIR/sdk109/SDKs/MacOSX10.9.sdk laid out as Longboat's
-#            sdk109 installs it: shipyard's fetched pin as Apple shipped it, SDKSettings.plist and no SDKSettings.json.
-#            With json, that SDK is fetch_sdk.sh's sibling with SDKSettings.json; with nosdk, DIR has no sdk109.
-#            With ZIG set, prints $ZIG (an installed zig, which has its own sdk109).
-#          staged_sdk109 [json]     prints that pinned 10.9 SDK (json: the sibling with SDKSettings.json).
+#            staged prefix, its SDKs -> ../sdk10-9/SDKs, and DIR/sdk10-9/SDKs/MacOSX10.9.sdk laid out as Apple
+#            shipped it: shipyard's fetched pin, SDKSettings.plist and no SDKSettings.json.
+#            With json, that SDK is fetch_sdk.sh's sibling with SDKSettings.json; with nosdk, DIR has no sdk10-9.
+#            With ZIG set, prints $ZIG (an installed zig, which has its own sdk10-9).
+#          staged_sdk10_9 [json]     prints that pinned 10.9 SDK (json: the sibling with SDKSettings.json).
 #          floor FILE / sdk FILE     the minos / sdk a Mach-O records (LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX).
 
 staged_zig_init() {
@@ -35,7 +35,7 @@ staged_zig_init() {
   ZIG_GLOBAL_CACHE_DIR="$T/gcache"; ZIG_LOCAL_CACHE_DIR="$T/lcache"; export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
 }
 
-staged_sdk109() {
+staged_sdk10_9() {
   . "$ROOT/build/msc.sh"
   if [ "${1:-}" = json ]; then
     MAVERICKS_SDK_SETTINGS_JSON=1 sh "$SHIPYARD_SCRIPTS/fetch_sdk.sh" --arch x86_64
@@ -51,11 +51,11 @@ staged_zig_prefix() {
   # platform: pax -rwl hard-links a tree instead of copying it, where both sides share a volume
   (cd "$STAGED_PREFIX" && pax -rwl bin lib "$1/$_short") 2>/dev/null \
     || (cd "$STAGED_PREFIX" && cp -R bin lib "$1/$_short/")
-  ln -s ../sdk109/SDKs "$1/$_short/SDKs"
+  ln -s ../sdk10-9/SDKs "$1/$_short/SDKs"
   if [ "${2:-}" != nosdk ]; then
-    _sdk="$(staged_sdk109 "${2:-}")" || { echo "FATAL: no pinned Mac OS X 10.9 SDK" >&2; return 1; }
-    mkdir -p "$1/sdk109/SDKs"
-    ln -s "$_sdk" "$1/sdk109/SDKs/MacOSX10.9.sdk"
+    _sdk="$(staged_sdk10_9 "${2:-}")" || { echo "FATAL: no pinned Mac OS X 10.9 SDK" >&2; return 1; }
+    mkdir -p "$1/sdk10-9/SDKs"
+    ln -s "$_sdk" "$1/sdk10-9/SDKs/MacOSX10.9.sdk"
   fi
   echo "$1/$_short/bin/zig"
 }

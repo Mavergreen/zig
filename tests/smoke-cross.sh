@@ -1,7 +1,7 @@
 #!/bin/sh
 # platform: macOS-only -- runs the installed arm64 zig-cross on Apple Silicon
 #   usage: smoke-cross.sh VERSION [CASE...]     smokes the zig-cross installed at ZIG_PREFIX (default
-#          /usr/local/mavergreen/zig-cross, with sdk109 beside it) on Apple Silicon: its manifest says VERSION,
+#          /usr/local/mavergreen/zig-cross, with sdk10-9 beside it) on Apple Silicon: its manifest says VERSION,
 #          zig version is UPSTREAM_VERSION, a host (arm64) hello.zig runs, tests/compat-matrix.sh passes with
 #          it, tests/translate-c-test.sh and tests/std-sdk-test.sh pass with it (where xcrun's SDK is a modern one),
 #          and zig build of tests/fixtures/build-runner runs its build runner and generator as arm64 host

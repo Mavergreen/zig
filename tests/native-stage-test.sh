@@ -2,7 +2,7 @@
 # platform: macOS-only -- reads the Mach-O files of the zig build-native.sh staged
 #   usage: native-stage-test.sh [PREFIX]     tests the 10.9-hosted zig build-native.sh staged at PREFIX (default
 #          $NATIVE_STAGE_ROOT$NATIVE_PREFIX): bin/zig is x86_64 only, every Mach-O under PREFIX passes the compat guard
-#          (MAVERICKS_ALLOW_ARCHS=x86_64), the in-tree layout is there, SDKs links to ../sdk109/SDKs, and
+#          (MAVERICKS_ALLOW_ARCHS=x86_64), the in-tree layout is there, SDKs links to ../sdk10-9/SDKs, and
 #          lib/mavergreen/BUILD-INFO says build-native.sh built it. On x86_64 build-host-zig.sh stages its host zig at
 #          the same prefix, without that BUILD-INFO, and this test fails it. SKIP (77) when nothing is staged.
 set -eu
@@ -67,7 +67,7 @@ layout() {
 sdks_link() {
   [ -L "$P/SDKs" ] || { echo "FAIL sdks_link: $P/SDKs must be a symbolic link"; return 1; }
   l="$(readlink "$P/SDKs")"
-  [ "$l" = ../sdk109/SDKs ] || { echo "FAIL sdks_link: $P/SDKs must link to ../sdk109/SDKs, not '$l'"; return 1; }
+  [ "$l" = ../sdk10-9/SDKs ] || { echo "FAIL sdks_link: $P/SDKs must link to ../sdk10-9/SDKs, not '$l'"; return 1; }
 }
 
 failed=0

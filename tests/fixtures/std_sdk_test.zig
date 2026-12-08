@@ -6,7 +6,7 @@ const darwin = std.zig.system.darwin;
 // target must get from std.
 const sdkroot = std.mem.trimEnd(u8, @embedFile("sdkroot.txt"), "\n");
 const expect_sdk = std.mem.trimEnd(u8, @embedFile("expect.txt"), "\n");
-const pinned = "/usr/local/mavergreen/sdk109/SDKs/MacOSX10.9.sdk";
+const pinned = "/usr/local/mavergreen/sdk10-9/SDKs/MacOSX10.9.sdk";
 
 fn target(arch_os_abi: []const u8) !std.Target {
     return std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = arch_os_abi }));

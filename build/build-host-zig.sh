@@ -137,7 +137,7 @@ got="$("$STAGE/bin/zig" version)"
 [ "$got" = "$ZIG_VERSION" ] || { echo "FATAL: staged zig says '$got', not $ZIG_VERSION" >&2; exit 1; }
 
 lay_out_mavergreen "$STAGE/lib/mavergreen"
-ln -s ../sdk109/SDKs "$STAGE/SDKs"
+ln -s ../sdk10-9/SDKs "$STAGE/SDKs"
 if [ "$ARCH" = arm64 ]; then echo "$BUILD_INFO" > "$STAGE/lib/mavergreen/BUILD-INFO"; fi
 
 echo "build-host-zig: zig $got for $ARCH staged in $(( $(date +%s) - started ))s" >&2

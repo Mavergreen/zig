@@ -1,0 +1,1 @@
+Both packages now require Longboat's sdk10-9 instead of sdk109; before updating, install Longboat 20261129.1 or later and run sudo longboat sdk install 10.9.

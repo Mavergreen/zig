@@ -1,7 +1,7 @@
 #!/bin/sh
 # platform: macOS-only -- runs in the 10.9 guest: the installed x86_64 zig, its programs, and clang22
 #   usage: smoke-native.sh VERSION [CASE...]     smokes the zig installed at ZIG_PREFIX (default
-#          /usr/local/mavergreen/zig, with sdk109 beside it): its manifest says VERSION, zig version is
+#          /usr/local/mavergreen/zig, with sdk10-9 beside it): its manifest says VERSION, zig version is
 #          UPSTREAM_VERSION, it builds and runs hello.zig, hello.c, cxx_throw.cpp, cxx_cout_ctor.cpp and
 #          threads.zig (the native hello.zig, below macOS 11, passing the 10.9 compat guard), zig build of tests/fixtures/fetch-project fetches its dependency over HTTPS, and
 #          clang22 (CLANG22, default /usr/local/mavergreen/clang22) links a Zig static library. Every case

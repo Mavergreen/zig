@@ -94,7 +94,7 @@ tbd_stubify() {
 tbd_sdk_load_commands() {
   c22="$(clang22_for_host)" || { echo "FAIL tbd_sdk_load_commands: no clang22 toolchain"; return 1; }
   [ -x "$c22/bin/llvm-readtapi" ] || { echo "FAIL tbd_sdk_load_commands: no llvm-readtapi at $c22/bin"; return 1; }
-  pin="$(staged_sdk109)" || { echo "FAIL tbd_sdk_load_commands: no pinned Mac OS X 10.9 SDK"; return 1; }
+  pin="$(staged_sdk10_9)" || { echo "FAIL tbd_sdk_load_commands: no pinned Mac OS X 10.9 SDK"; return 1; }
   made=0; why="$(tbd_sdk "$c22/bin/llvm-readtapi" "$pin" "$T/tbd-sdk" 2>&1)" || made=$?
   case "$made" in
     0) ;;
@@ -122,7 +122,7 @@ tbd_sdk_load_commands() {
 tbd_sdk_source_untouched() {
   c22="$(clang22_for_host)" || { echo "FAIL tbd_sdk_source_untouched: no clang22 toolchain"; return 1; }
   rt="$c22/bin/llvm-readtapi"
-  pin="$(staged_sdk109)" || { echo "FAIL tbd_sdk_source_untouched: no pinned Mac OS X 10.9 SDK"; return 1; }
+  pin="$(staged_sdk10_9)" || { echo "FAIL tbd_sdk_source_untouched: no pinned Mac OS X 10.9 SDK"; return 1; }
   src="$T/tbd-form-sdk"; rm -rf "$src"; mkdir -p "$src/usr/lib/system"
   cp "$pin/SDKSettings.plist" "$src/" \
     && "$rt" -stubify --filetype=tbd-v4 "$pin/usr/lib/libSystem.B.dylib" -o "$src/usr/lib/libSystem.B.tbd" \

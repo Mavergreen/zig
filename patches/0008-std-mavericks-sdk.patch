@@ -41,7 +41,7 @@
 +}
 +
 +/// Longboat's Mac OS X 10.9 SDK, which every Zig for Mavericks requires.
-+pub const mavericks_sdk_path = "/usr/local/mavergreen/sdk109/SDKs/MacOSX10.9.sdk";
++pub const mavericks_sdk_path = "/usr/local/mavergreen/sdk10-9/SDKs/MacOSX10.9.sdk";
 +
 +/// The SDK of a Mac OS X 10.9 target, as the compiler chooses it: `sdkroot` when non-empty, else
 +/// Longboat's 10.9 SDK, else null. Never xcrun's, which is empty on 10.9 and a newer SDK elsewhere.
