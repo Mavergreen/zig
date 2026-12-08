@@ -1,6 +1,6 @@
 --- a/lib/std/zig/LibCInstallation.zig
 +++ b/lib/std/zig/LibCInstallation.zig
-@@ -187,10 +187,16 @@ pub fn findNative(gpa: Allocator, io: Io, args: FindNativeOptions) FindError!Lib
+@@ -187,10 +187,16 @@
      var self: LibCInstallation = .{};
  
      if (is_darwin and args.target.os.tag.isDarwin()) {
@@ -29,7 +29,7 @@
  const Io = std.Io;
  const mem = std.mem;
  const Allocator = std.mem.Allocator;
-@@ -30,12 +31,36 @@ pub fn isSdkInstalled(gpa: Allocator, io: Io) bool {
+@@ -30,12 +31,36 @@
      };
  }
  

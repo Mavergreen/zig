@@ -1,6 +1,6 @@
 --- a/lib/std/zig/system/darwin.zig
 +++ b/lib/std/zig/system/darwin.zig
-@@ -56,7 +56,10 @@ pub fn getSdk(gpa: Allocator, io: Io, target: *const Target) ?[]const u8 {
+@@ -56,7 +56,10 @@
          .exited => |code| if (code != 0) return null,
          else => return null,
      }
@@ -14,7 +14,7 @@
  test {
 --- a/src/Compilation.zig
 +++ b/src/Compilation.zig
-@@ -37,6 +37,7 @@ const InternPool = @import("InternPool.zig");
+@@ -37,6 +37,7 @@
  const Cache = std.Build.Cache;
  const c_codegen = @import("codegen/c.zig");
  const libtsan = @import("libs/libtsan.zig");
@@ -22,7 +22,7 @@
  const Zir = std.zig.Zir;
  const Air = @import("Air.zig");
  const Builtin = @import("Builtin.zig");
-@@ -1677,6 +1678,7 @@ pub const CreateDiagnostic = union(enum) {
+@@ -1678,6 +1679,7 @@
      illegal_zig_import,
      cross_libc_unavailable,
      find_native_libc: std.zig.LibCInstallation.FindError,
@@ -30,7 +30,7 @@
      libc_installation_missing_cc_dir,
      libc_installation_missing_crt_dir,
      create_cache_path: CreateCachePath,
-@@ -1693,6 +1695,7 @@ pub const CreateDiagnostic = union(enum) {
+@@ -1694,6 +1696,7 @@
              .illegal_zig_import => try w.writeAll("this compiler implementation does not support importing the root source file of a provided module"),
              .cross_libc_unavailable => try w.writeAll("unable to provide libc for this target"),
              .find_native_libc => |err| try w.print("failed to find libc installation: {t}", .{err}),
@@ -38,7 +38,7 @@
              .libc_installation_missing_cc_dir => try w.writeAll("libc installation is missing cc directory"),
              .libc_installation_missing_crt_dir => try w.writeAll("libc installation is missing crt directory"),
              .create_cache_path => |cache| try w.print("failed to create path '{s}' in {t} cache directory: {t}", .{
-@@ -1764,6 +1767,14 @@ pub fn create(gpa: Allocator, arena: Allocator, io: Io, diag: *CreateDiagnostic,
+@@ -1765,6 +1768,14 @@
  
          const link_libc = options.config.link_libc;
  
@@ -53,7 +53,7 @@
          const libc_dirs = std.zig.LibCDirs.detect(
              arena,
              io,
-@@ -1771,7 +1782,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: Io, diag: *CreateDiagnostic,
+@@ -1772,7 +1783,7 @@
              target,
              options.root_mod.resolved_target.is_native_abi,
              link_libc,
@@ -64,7 +64,7 @@
              error.OutOfMemory => |e| return e,
 --- a/src/link.zig
 +++ b/src/link.zig
-@@ -23,6 +23,7 @@ const Type = @import("Type.zig");
+@@ -23,6 +23,7 @@
  const Value = @import("Value.zig");
  const dev = @import("dev.zig");
  const target_util = @import("target.zig");
@@ -72,7 +72,7 @@
  const codegen = @import("codegen.zig");
  const crash_report = @import("crash_report.zig");
  
-@@ -1258,6 +1259,10 @@ pub const File = struct {
+@@ -1258,6 +1259,10 @@
              .limited(1024 * 1024 * 256),
          ) catch |err| switch (err) {
              error.OutOfMemory, error.Canceled => |e| return e,
@@ -83,7 +83,7 @@
              else => |e| return diags.failParse(sdk_settings_path, "failed to parse Darwin SDK settings: {t}", .{e}),
          };
  
-@@ -1287,6 +1293,23 @@ pub const File = struct {
+@@ -1287,6 +1292,23 @@
          try base.setDarwinSdkVersion(version);
      }
  
@@ -109,7 +109,7 @@
          switch (base.tag) {
 --- a/src/link/MachO.zig
 +++ b/src/link/MachO.zig
-@@ -750,7 +750,8 @@ pub fn classifyInputFile(self: *MachO, input: link.Input) !void {
+@@ -752,7 +752,8 @@
          if (h.magic != macho.MH_MAGIC_64) break :blk;
          switch (h.filetype) {
              macho.MH_OBJECT => try self.addObject(path, fh, offset),
@@ -119,7 +119,7 @@
              else => return error.UnknownFileType,
          }
          return;
-@@ -1111,6 +1112,8 @@ fn parseDependentDylibs(self: *MachO) !void {
+@@ -1113,6 +1114,8 @@
                          .{},
                      );
                      has_errors = true;
@@ -128,7 +128,7 @@
                      continue;
                  }
              };
-@@ -1126,7 +1129,7 @@ fn parseDependentDylibs(self: *MachO) !void {
+@@ -1128,7 +1131,7 @@
                  if (readMachHeader(io, file, offset) catch null) |h| blk: {
                      if (h.magic != macho.MH_MAGIC_64) break :blk;
                      switch (h.filetype) {
@@ -137,7 +137,7 @@
                          else => break :file_index @as(File.Index, 0),
                      }
                  }
-@@ -1140,7 +1143,9 @@ fn parseDependentDylibs(self: *MachO) !void {
+@@ -1142,7 +1145,9 @@
              if (self.getFile(file_index)) |file| {
                  const dep_dylib = file.dylib;
                  try dep_dylib.parse(self); // TODO in parallel
@@ -148,7 +148,7 @@
                  dep_dylib.umbrella = dylib.umbrella;
                  if (!dep_dylib.hoisted) {
                      const umbrella = dep_dylib.getUmbrella(self);
-@@ -1148,6 +1153,8 @@ fn parseDependentDylibs(self: *MachO) !void {
+@@ -1150,6 +1155,8 @@
                          // TODO rethink this entire algorithm
                          try umbrella.addExport(gpa, dep_dylib.getString(off), flags);
                      }
@@ -157,7 +157,7 @@
                      try umbrella.rpaths.ensureUnusedCapacity(gpa, dep_dylib.rpaths.keys().len);
                      for (dep_dylib.rpaths.keys()) |rpath| {
                          umbrella.rpaths.putAssumeCapacity(try gpa.dupe(u8, rpath), {});
-@@ -5251,6 +5258,7 @@ const load_commands = @import("MachO/load_commands.zig");
+@@ -5275,6 +5282,7 @@
  const relocatable = @import("MachO/relocatable.zig");
  const tapi = @import("tapi.zig");
  const target_util = @import("../target.zig");
@@ -167,7 +167,7 @@
  
 --- a/src/link/MachO/Dylib.zig
 +++ b/src/link/MachO/Dylib.zig
-@@ -23,6 +23,11 @@ weak: bool,
+@@ -23,6 +23,11 @@
  reexport: bool,
  explicit: bool,
  hoisted: bool = true,
@@ -179,7 +179,7 @@
  referenced: bool = false,
  
  output_symtab_ctx: MachO.SymtabCtx = .{},
-@@ -121,6 +126,7 @@ fn parseBinary(self: *Dylib, macho_file: *MachO) !void {
+@@ -121,6 +126,7 @@
              const path = cmd.getRpathPathName();
              try self.rpaths.put(gpa, try gpa.dupe(u8, path), {});
          },
@@ -187,7 +187,7 @@
          .BUILD_VERSION,
          .VERSION_MIN_MACOSX,
          .VERSION_MIN_IPHONEOS,
-@@ -200,8 +206,10 @@ fn parseTrieNode(
+@@ -200,8 +206,10 @@
          };
          if (flags & macho.EXPORT_SYMBOL_FLAGS_REEXPORT != 0) {
              _ = try it.readUleb128(); // dylib ordinal
@@ -200,7 +200,7 @@
          } else if (flags & macho.EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER != 0) {
              _ = try it.readUleb128(); // stub offset
              _ = try it.readUleb128(); // resolver offset
-@@ -276,6 +284,17 @@ fn parseTbd(self: *Dylib, macho_file: *MachO) !void {
+@@ -276,6 +284,17 @@
      var matcher = try TargetMatcher.init(gpa, cpu_arch, self.platform.?.toApplePlatform());
      defer matcher.deinit();
  
@@ -218,7 +218,7 @@
      for (lib_stub.inner, 0..) |elem, stub_index| {
          if (!(try matcher.matchesTargetTbd(elem))) continue;
  
-@@ -476,17 +495,20 @@ fn addObjCExport(
+@@ -476,17 +495,20 @@
      try self.addExport(allocator, full_name, .{});
  }
  
@@ -242,7 +242,7 @@
          const index = self.addSymbolAssumeCapacity();
          const symbol = &self.symbols.items[index];
          symbol.name = noff;
-@@ -598,6 +620,19 @@ fn addString(self: *Dylib, allocator: Allocator, name: []const u8) !MachO.String
+@@ -598,6 +620,19 @@
      return .{ .pos = off, .len = @intCast(name.len + 1) };
  }
  
@@ -264,7 +264,7 @@
      if (string.len == 0) return "";
 --- a/src/main.zig
 +++ b/src/main.zig
-@@ -28,6 +28,7 @@ const link = @import("link.zig");
+@@ -28,6 +28,7 @@
  const build_options = @import("build_options");
  const wasi_libc = @import("libs/wasi_libc.zig");
  const target_util = @import("target.zig");
@@ -272,7 +272,7 @@
  const crash_report = @import("crash_report.zig");
  const Zcu = @import("Zcu.zig");
  const mingw = @import("libs/mingw.zig");
-@@ -4181,6 +4182,14 @@ fn createModule(
+@@ -4181,6 +4182,14 @@
  
          if (any_named_library_queries) create_module.want_native_include_dirs = true;
  
@@ -287,7 +287,7 @@
          // Resolve the library path arguments with respect to sysroot.
          try create_module.lib_directories.ensureUnusedCapacity(arena, create_module.lib_dir_args.items.len);
          for (create_module.lib_dir_args.items) |dir_arg| {
-@@ -4222,8 +4231,17 @@ fn createModule(
+@@ -4222,8 +4231,17 @@
              }
          }
  

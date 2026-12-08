@@ -1,6 +1,6 @@
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -743,6 +743,9 @@
+@@ -754,6 +754,9 @@
    -Denable-llvm
    "-Dconfig_h=${ZIG_CONFIG_H_OUT}"
  )
@@ -44,7 +44,7 @@
              });
          }
          if (target.result.os.tag == .windows) {
-@@ -1044,6 +1055,9 @@
+@@ -1049,6 +1060,9 @@
      llvm_has_csky: bool,
      llvm_has_arc: bool,
      llvm_has_xtensa: bool,
@@ -54,7 +54,7 @@
  }) !void {
      // Adds the Zig C++ sources which both stage1 and stage2 need.
      //
-@@ -1067,6 +1081,7 @@
+@@ -1072,6 +1086,7 @@
      }
  
      for (llvm_libs) |lib_name| {
@@ -62,7 +62,7 @@
          mod.linkSystemLibrary(lib_name, lsl_options);
      }
  
-@@ -1086,8 +1101,8 @@
+@@ -1091,8 +1106,8 @@
          mod.linkSystemLibrary(lib_name, lsl_options);
      };
  
@@ -73,7 +73,7 @@
  
      if (mod.resolved_target.?.result.os.tag != .windows or mod.resolved_target.?.result.abi != .msvc) {
          // This means we rely on clang-or-zig-built LLVM, Clang, LLD libraries.
-@@ -1101,6 +1116,29 @@
+@@ -1106,6 +1121,29 @@
      }
  }
  
@@ -143,7 +143,7 @@
      if (options.emit_bin and options.have_zcu) {
 --- a/src/codegen/llvm.zig
 +++ b/src/codegen/llvm.zig
-@@ -4562,105 +4562,105 @@
+@@ -4542,105 +4542,105 @@
      defer target_registry_mutex.unlock(io);
  
      switch (arch) {
@@ -264,7 +264,7 @@
              bindings.LLVMInitializeWebAssemblyTarget();
              bindings.LLVMInitializeWebAssemblyTargetInfo();
              bindings.LLVMInitializeWebAssemblyTargetMC();
-@@ -4683,7 +4683,7 @@
+@@ -4663,7 +4663,7 @@
                  bindings.LLVMInitializeXtensaAsmParser();
              }
          },
@@ -273,7 +273,7 @@
              bindings.LLVMInitializeXCoreTarget();
              bindings.LLVMInitializeXCoreTargetInfo();
              bindings.LLVMInitializeXCoreTargetMC();
-@@ -4708,7 +4708,7 @@
+@@ -4688,7 +4688,7 @@
                  bindings.LLVMInitializeCSKYAsmParser();
              }
          },
@@ -282,7 +282,7 @@
              bindings.LLVMInitializeVETarget();
              bindings.LLVMInitializeVETargetInfo();
              bindings.LLVMInitializeVETargetMC();
-@@ -4724,7 +4724,7 @@
+@@ -4704,7 +4704,7 @@
                  // There is no LLVMInitializeARCAsmParser function.
              }
          },
@@ -291,7 +291,7 @@
              bindings.LLVMInitializeLoongArchTarget();
              bindings.LLVMInitializeLoongArchTargetInfo();
              bindings.LLVMInitializeLoongArchTargetMC();
-@@ -4733,7 +4733,7 @@
+@@ -4713,7 +4713,7 @@
          },
          .spirv32,
          .spirv64,
@@ -302,7 +302,7 @@
              bindings.LLVMInitializeSPIRVTargetMC();
 --- a/src/main.zig
 +++ b/src/main.zig
-@@ -4309,6 +4309,7 @@
+@@ -4327,6 +4327,7 @@
              error.ThreadsRequireSharedMemory => fatal("threads require shared memory", .{}),
              error.EmittingLlvmModuleRequiresLlvmBackend => fatal("emitting an LLVM module requires using the LLVM backend", .{}),
              error.LlvmLacksTargetSupport => fatal("LLVM lacks support for the specified target", .{}),

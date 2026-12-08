@@ -1,6 +1,6 @@
 --- a/lib/std/crypto/Certificate/Bundle.zig
 +++ b/lib/std/crypto/Certificate/Bundle.zig
-@@ -90,6 +90,7 @@ pub fn rescan(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanErro
+@@ -90,6 +90,7 @@
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
  pub const addMavergreenBundle = @import("Bundle/macos.zig").addMavergreenBundle;
@@ -10,7 +10,7 @@
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
 --- a/lib/std/crypto/Certificate/Bundle/macos.zig
 +++ b/lib/std/crypto/Certificate/Bundle/macos.zig
-@@ -69,6 +69,15 @@ fn addPemBundle(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, path: []
+@@ -69,6 +69,15 @@
      }
  }
  
@@ -26,7 +26,7 @@
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
      const db_header = try reader.takeStruct(ApplDbHeader, .big);
      assert(mem.eql(u8, &db_header.signature, "kych"));
-@@ -94,7 +103,8 @@ fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !vo
+@@ -94,7 +103,8 @@
              continue;
          }
  

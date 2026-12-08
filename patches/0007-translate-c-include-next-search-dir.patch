@@ -1,6 +1,6 @@
 --- a/lib/compiler/aro/aro/Compilation.zig
 +++ b/lib/compiler/aro/aro/Compilation.zig
-@@ -2343,15 +2343,37 @@ const FindInclude = struct {
+@@ -2343,15 +2343,37 @@
              },
              .only_search => {},
              .only_search_after_dir => |other_file| {
@@ -17,8 +17,7 @@
          }
 +        return find.searchFrom(0, include_type, includer_source);
 +    }
- 
--        for (comp.search_path.items) |include| {
++
 +    /// The index of the deepest search directory that `file` lies under, if any.
 +    fn searchDirOf(find: *FindInclude, file: []const u8) Allocator.Error!?usize {
 +        const comp = find.comp;
@@ -36,7 +35,8 @@
 +        }
 +        return best;
 +    }
-+
+ 
+-        for (comp.search_path.items) |include| {
 +    fn searchFrom(find: *FindInclude, start: usize, include_type: IncludeType, includer_source: Source) Allocator.Error!?Result {
 +        const comp = find.comp;
 +        for (comp.search_path.items[start..]) |include| {

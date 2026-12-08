@@ -1,6 +1,6 @@
 --- a/lib/std/Target.zig
 +++ b/lib/std/Target.zig
-@@ -581,7 +581,10 @@
+@@ -586,7 +586,10 @@
                  },
                  .macos => .{
                      .semver = .{
