@@ -16,6 +16,14 @@ case "$#" in
     mkdir -p "$2"; OUT="$(cd "$2" && pwd)"
     T="$(mktemp -d "${TMPDIR:-/tmp}/compat-matrix.XXXXXX")"; trap 'rm -rf "$T"' EXIT
     ZIG_GLOBAL_CACHE_DIR="$T/gcache"; ZIG_LOCAL_CACHE_DIR="$T/lcache"; export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
+    # platform: 10.9's otool, nm, lipo and strings are Command Line Tools stubs, so the compat guard reads
+    #           Mach-O with clang22's llvm-* there, as tests/lib/staged-zig.sh does
+    case "$(sw_vers -productVersion)" in
+      10.9|10.9.*)
+        _llvm=/usr/local/mavergreen/clang22/bin
+        : "${OTOOL:=$_llvm/llvm-otool}" "${NM:=$_llvm/llvm-nm}" "${LIPO:=$_llvm/llvm-lipo}" "${STRINGS:=$_llvm/llvm-strings}"
+        export OTOOL NM LIPO STRINGS ;;
+    esac
     unset SDKROOT ;;
   0)
     . "$ROOT/build/versions.sh"
