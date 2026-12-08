@@ -189,8 +189,10 @@ jobs:
           set -eu
           sh build/package-native-pkg.sh
           sh build/package-cross-pkg.sh
+      # spec: shipyard, 2026-12-08 -- what modern-smoke needs and no Mac does is proven here first (layout-test),
+      #       and --strict-host fails a host-agnostic test that skips rather than letting it pass unrun
       - name: Tests
-        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
+        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
       - name: Ingredient pins are well declared
         run: sh "$SHIPYARD_SCRIPTS/check-ingredient-pins.sh"
       - name: Release notes

@@ -19,6 +19,8 @@ nco="$(grep -c 'uses: actions/checkout@' "$W")"
 npc="$(grep -c 'persist-credentials: false' "$W")"
 [ "$nco" = "$npc" ] || fail "every checkout needs persist-credentials: false ($nco checkouts, $npc without persisted credentials)"
 
+job collect | grep -q 'run-repo-tests.sh" --strict-host' \
+  || fail "collect must run the repo tests with --strict-host: the Linux half of what modern-smoke runs (layout-test) must not pass by skipping"
 for j in version-check build-host build-native build-cross collect modern-smoke on-mavericks scan publish retry required; do
   has_job "$j" || fail "release.yml has no $j job"
 done

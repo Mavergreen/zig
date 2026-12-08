@@ -9,10 +9,10 @@
 #            shipped it: shipyard's fetched pin, SDKSettings.plist and no SDKSettings.json.
 #            With json, that SDK is fetch_sdk.sh's sibling with SDKSettings.json; with nosdk, DIR has no sdk10-9.
 #            With ZIG set, prints $ZIG (an installed zig, which has its own sdk10-9).
-#          staged_sdk10_9_beside DIR [json]     lays out DIR/sdk10-9/SDKs/MacOSX10.9.sdk as above, unless DIR has one,
-#            for a product unpacked into DIR (clang22-cross) whose SDKs -> ../sdk10-9/SDKs.
-#          staged_sdk10_9 [json]     prints that pinned 10.9 SDK (json: the sibling with SDKSettings.json).
+#          staged_sdk10_9, staged_sdk10_9_beside, fetched_clang22_cross: from tests/lib/sdk-layout.sh, sourced here.
 #          floor FILE / sdk FILE     the minos / sdk a Mach-O records (LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX).
+
+. "$ROOT/tests/lib/sdk-layout.sh"
 
 staged_zig_init() {
   if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
@@ -37,15 +37,6 @@ staged_zig_init() {
   ZIG_GLOBAL_CACHE_DIR="$T/gcache"; ZIG_LOCAL_CACHE_DIR="$T/lcache"; export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
 }
 
-staged_sdk10_9() {
-  . "$ROOT/build/msc.sh"
-  if [ "${1:-}" = json ]; then
-    MAVERICKS_SDK_SETTINGS_JSON=1 sh "$SHIPYARD_SCRIPTS/fetch_sdk.sh" --arch x86_64
-  else
-    sh "$SHIPYARD_SCRIPTS/fetch_sdk.sh" --arch x86_64
-  fi
-}
-
 staged_zig_prefix() {
   if [ -n "$ZIG_GIVEN" ]; then echo "$ZIG_GIVEN"; return; fi
   _short="$(basename "$STAGED_PREFIX")"
@@ -56,13 +47,6 @@ staged_zig_prefix() {
   ln -s ../sdk10-9/SDKs "$1/$_short/SDKs"
   if [ "${2:-}" != nosdk ]; then staged_sdk10_9_beside "$1" "${2:-}" || return 1; fi
   echo "$1/$_short/bin/zig"
-}
-
-staged_sdk10_9_beside() {
-  [ -e "$1/sdk10-9/SDKs/MacOSX10.9.sdk" ] && return 0
-  _sdk="$(staged_sdk10_9 "${2:-}")" || { echo "FATAL: no pinned Mac OS X 10.9 SDK" >&2; return 1; }
-  mkdir -p "$1/sdk10-9/SDKs"
-  ln -s "$_sdk" "$1/sdk10-9/SDKs/MacOSX10.9.sdk"
 }
 
 floor() {
