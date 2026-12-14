@@ -58,7 +58,7 @@
      const issuer_cert: Certificate = .{
          .buffer = cb.bytes.items,
          .index = bytes_index,
-@@ -38,9 +78,42 @@
+@@ -38,9 +78,44 @@
      // Every certificate in the bundle is pre-parsed before adding it, ensuring
      // that parsing will succeed here.
      const issuer = issuer_cert.parse() catch unreachable;
@@ -97,12 +97,14 @@
  
 +pub const LoadTrustError = @import("Bundle/mavergreen_trust.zig").LoadTrustError;
 +pub const loadCompiledTrust = @import("Bundle/mavergreen_trust.zig").loadCompiledTrust;
++pub const SystemTrust = @import("Bundle/mavergreen_trust.zig").SystemTrust;
++pub const loadSystemTrust = @import("Bundle/mavergreen_trust.zig").loadSystemTrust;
 +pub const mavergreen_trust_root = @import("Bundle/mavergreen_trust.zig").mavergreen_trust_root;
 +
  /// The returned bytes become invalid after calling any of the rescan functions
  /// or add functions.
  pub fn find(cb: Bundle, subject_name: []const u8) ?u32 {
-@@ -60,9 +133,22 @@
+@@ -60,9 +135,22 @@
      return cb.map.getAdapted(subject_name, Adapter{ .cb = cb });
  }
  
@@ -125,7 +127,7 @@
      cb.* = undefined;
  }
  
-@@ -89,6 +175,7 @@
+@@ -89,6 +177,7 @@
  }
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
@@ -133,7 +135,7 @@
  const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
  
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
-@@ -111,8 +198,7 @@
+@@ -111,8 +200,7 @@
          "/system/etc/security/cacerts", // Android
      };
  
@@ -143,7 +145,7 @@
  
      scan: {
          for (cert_file_paths) |cert_file_path| {
-@@ -138,8 +224,7 @@
+@@ -138,8 +226,7 @@
  const RescanWithPathError = AddCertsFromFilePathError;
  
  fn rescanWithPath(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, cert_file_path: []const u8) RescanWithPathError!void {
@@ -153,7 +155,7 @@
      try addCertsFromFilePathAbsolute(cb, gpa, io, now, cert_file_path);
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
  }
-@@ -147,8 +232,7 @@
+@@ -147,8 +234,7 @@
  const RescanWindowsError = Allocator.Error || ParseCertError || std.posix.UnexpectedError || error{FileNotFound};
  
  fn rescanWindows(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanWindowsError!void {
@@ -222,7 +224,7 @@
      assert(mem.eql(u8, &db_header.signature, "kych"));
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,304 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -261,6 +263,51 @@
 +    return loadFromDir(cb, gpa, io, now, dir, dir_path);
 +}
 +
++pub const SystemTrust = enum {
++    /// A compiled build was loaded: `cb.trust == .compiled`.
++    present,
++    /// `trust_root` does not exist: ca-certs is not installed. `cb` is empty and `.unset`, and
++    /// nothing has been written; what that means is the caller's to decide.
++    absent,
++};
++
++/// Replaces the contents of `cb` with the build ca-certs compiled for `uid`, `uid/<uid>/current`
++/// under `trust_root`, or the system's, `system/current`, when there is none. A failure other than
++/// absence anywhere on the way is a broken store, reported as `loadCompiledTrust` does, naming the
++/// path that failed.
++pub fn loadSystemTrust(
++    cb: *Bundle,
++    gpa: Allocator,
++    io: Io,
++    now: Io.Timestamp,
++    trust_root: []const u8,
++    uid: u32,
++) LoadTrustError!SystemTrust {
++    cb.clearRetainingCapacity();
++    const cwd = Io.Dir.cwd();
++    _ = cwd.statFile(io, trust_root, .{ .follow_symlinks = false }) catch |err| switch (err) {
++        error.FileNotFound, error.NotDir => return .absent,
++        else => return brokenAt(cb, io, trust_root, err),
++    };
++    var path_buf: [Io.Dir.max_path_bytes]u8 = undefined;
++    var path = std.fmt.bufPrint(&path_buf, "{s}/uid/{d}/current", .{ trust_root, uid }) catch
++        return brokenAt(cb, io, trust_root, error.NameTooLong);
++    _ = cwd.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
++        error.FileNotFound, error.NotDir => path = std.fmt.bufPrint(&path_buf, "{s}/system/current", .{trust_root}) catch
++            return brokenAt(cb, io, trust_root, error.NameTooLong),
++        else => return brokenAt(cb, io, path, err),
++    };
++    try loadCompiledTrust(cb, gpa, io, now, path);
++    return .present;
++}
++
++fn brokenAt(cb: *Bundle, io: Io, path: []const u8, err: anyerror) error{TrustStoreBroken} {
++    cb.trust = .broken;
++    var buf: [64]u8 = undefined;
++    reportBroken(io, &.{path}, openReason(err, &buf));
++    return error.TrustStoreBroken;
++}
++
 +fn openReason(err: anyerror, buf: []u8) []const u8 {
 +    return switch (err) {
 +        error.FileNotFound => "missing",
@@ -280,7 +327,6 @@
 +    };
 +    cb.trust = .compiled;
 +}
-+
 +
 +/// `file` is kept naming the file being loaded, for the message an OutOfMemory gets.
 +fn loadFiles(

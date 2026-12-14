@@ -92,17 +92,35 @@ fn loadStoreWith(
     var path: [store_path_len]u8 = undefined;
     _ = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/store", .{&tmp.sub_path});
 
-    var capture = try tmp.dir.createFile(io, "stderr", .{ .read = true });
-    defer capture.close(io);
-    const saved = try sys(std.posix.system.dup(std.posix.STDERR_FILENO));
-    defer (std.Io.File{ .handle = @intCast(saved), .flags = .{ .nonblocking = false } }).close(io);
-    _ = try sys(std.posix.system.dup2(capture.handle, std.posix.STDERR_FILENO));
+    var capture = try StderrCapture.start(tmp.dir);
     const result = Bundle.loadCompiledTrust(cb, gpa, io, now(), &path);
-    _ = try sys(std.posix.system.dup2(@intCast(saved), std.posix.STDERR_FILENO));
-
-    const written = try tmp.dir.readFileAlloc(io, "stderr", testing.allocator, .unlimited);
+    const written = try capture.stop(tmp.dir);
     return .{ .result = result, .stderr = written, .path = path };
 }
+
+/// fd 2 redirected to `stderr` in a directory, so that what std writes there is asserted, not printed.
+const StderrCapture = struct {
+    file: std.Io.File,
+    saved: std.Io.File,
+
+    fn start(dir: std.Io.Dir) !StderrCapture {
+        const file = try dir.createFile(testing.io, "stderr", .{ .read = true });
+        errdefer file.close(testing.io);
+        const saved = try sys(std.posix.system.dup(std.posix.STDERR_FILENO));
+        const capture: StderrCapture = .{ .file = file, .saved = .{ .handle = @intCast(saved), .flags = .{ .nonblocking = false } } };
+        errdefer capture.saved.close(testing.io);
+        _ = try sys(std.posix.system.dup2(file.handle, std.posix.STDERR_FILENO));
+        return capture;
+    }
+
+    /// Puts fd 2 back and returns what was written; free with testing.allocator.
+    fn stop(capture: *StderrCapture, dir: std.Io.Dir) ![]u8 {
+        defer capture.file.close(testing.io);
+        defer capture.saved.close(testing.io);
+        _ = try sys(std.posix.system.dup2(capture.saved.handle, std.posix.STDERR_FILENO));
+        return dir.readFileAlloc(testing.io, "stderr", testing.allocator, .unlimited);
+    }
+};
 
 fn sys(rc: anytype) !@TypeOf(rc) {
     if (std.posix.errno(rc) != .SUCCESS) return error.Unexpected;
@@ -471,4 +489,194 @@ test "out_of_memory_is_broken_with_one_line" {
 
 test "empty_is_unset" {
     try testing.expectEqual(Bundle.Trust.unset, Bundle.empty.trust);
+}
+
+// Choosing the build: `uid/<uid>/current` over `system/current` under a trust root, each a symlink to
+// a store, as ca-certs installs them. Absent and broken are told apart by lstat, as openssl does.
+
+const test_uid: u32 = 4242;
+
+const SystemLoad = struct {
+    result: Bundle.LoadTrustError!Bundle.SystemTrust,
+    /// What the load wrote to stderr; free with testing.allocator.
+    stderr: []u8,
+};
+
+/// A tmp dir holding the trust root at `root` (when `make`), so that `<path>` names root-relative paths.
+const Layout = struct {
+    tmp: testing.TmpDir,
+    path_buf: [store_path_len + 64]u8 = undefined,
+
+    fn init() !Layout {
+        var layout: Layout = .{ .tmp = testing.tmpDir(.{}) };
+        try layout.tmp.dir.createDir(testing.io, "parent", .default_dir);
+        return layout;
+    }
+
+    fn deinit(layout: *Layout) void {
+        layout.tmp.cleanup();
+    }
+
+    /// The cwd-relative path of `sub` in the tmp dir.
+    fn path(layout: *Layout, sub: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(&layout.path_buf, ".zig-cache/tmp/{s}/{s}", .{ &layout.tmp.sub_path, sub });
+    }
+
+    /// `link` (e.g. "parent/trust/system/current") as a symlink to a store holding `files` beside it,
+    /// or to nothing when `files` is null.
+    fn build(layout: *Layout, link: []const u8, files: ?flight.StoreFiles) !void {
+        const io = testing.io;
+        const parent = std.fs.path.dirname(link).?;
+        try layout.tmp.dir.createDirPath(io, parent);
+        if (files) |f| {
+            var d = try layout.tmp.dir.createDirPathOpen(io, try std.fmt.bufPrint(&layout.path_buf, "{s}/store", .{parent}), .{});
+            defer d.close(io);
+            try flight.writeStore(d, io, f);
+        }
+        try layout.tmp.dir.symLink(io, if (files != null) "store" else "nowhere", link, .{});
+    }
+
+    fn chmod(layout: *Layout, sub: []const u8, mode: std.posix.mode_t) !void {
+        try layout.tmp.dir.setFilePermissions(testing.io, sub, @enumFromInt(mode), .{});
+    }
+
+    /// `loadSystemTrust` of the root at `root` into `cb`, with fd 2 captured.
+    fn load(layout: *Layout, cb: *Bundle, root: []const u8) !SystemLoad {
+        var capture = try StderrCapture.start(layout.tmp.dir);
+        const result = Bundle.loadSystemTrust(cb, testing.allocator, testing.io, now(), try layout.path(root), test_uid);
+        return .{ .result = result, .stderr = try capture.stop(layout.tmp.dir) };
+    }
+
+    /// The load of `root` is broken, and stderr got exactly `zig: <tmp>/<failed>: <reason>; trusting nothing`.
+    fn expectBroken(layout: *Layout, root: []const u8, failed: []const u8, reason: []const u8) !void {
+        var cb: Bundle = .empty;
+        defer cb.deinit(testing.allocator);
+        const got = try layout.load(&cb, root);
+        defer testing.allocator.free(got.stderr);
+        try testing.expectError(error.TrustStoreBroken, got.result);
+        try testing.expectEqual(Bundle.Trust.broken, cb.trust);
+        try testing.expectEqual(@as(u32, 0), cb.map.count());
+        const line = try std.fmt.allocPrint(testing.allocator, "zig: {s}: {s}; trusting nothing\n", .{ try layout.path(failed), reason });
+        defer testing.allocator.free(line);
+        try testing.expectEqualStrings(line, got.stderr);
+    }
+
+    /// The load of `root` is absent: `cb` empty and `.unset`, and nothing written.
+    fn expectAbsent(layout: *Layout, root: []const u8) !void {
+        var cb: Bundle = .empty;
+        defer cb.deinit(testing.allocator);
+        try loadStore(&cb, .{ .keychain = r1_pem });
+        const got = try layout.load(&cb, root);
+        defer testing.allocator.free(got.stderr);
+        try testing.expectEqual(Bundle.SystemTrust.absent, try got.result);
+        try testing.expectEqual(Bundle.Trust.unset, cb.trust);
+        try testing.expectEqual(@as(u32, 0), cb.map.count());
+        try testing.expectEqual(@as(usize, 0), cb.bytes.items.len);
+        try testing.expectEqualStrings("", got.stderr);
+    }
+};
+
+/// As root, mode 000 stops nothing: the unreadable cases cannot be made.
+fn skipIfRoot() !void {
+    const builtin = @import("builtin");
+    const euid = if (builtin.os.tag == .linux) std.os.linux.geteuid() else if (builtin.os.tag.isDarwin()) std.c.geteuid() else return error.SkipZigTest;
+    if (euid == 0) return error.SkipZigTest;
+}
+
+test "system_when_no_uid_dir" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const got = try layout.load(&cb, "parent/trust");
+    defer testing.allocator.free(got.stderr);
+    try testing.expectEqual(Bundle.SystemTrust.present, try got.result);
+    try testing.expectEqualStrings("", got.stderr);
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 1), cb.map.count());
+    try verifyAnchorOf(&cb, leaf_r1_pem);
+}
+
+test "uid_over_system" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    try layout.build(std.fmt.comptimePrint("parent/trust/uid/{d}/current", .{test_uid}), .{});
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const got = try layout.load(&cb, "parent/trust");
+    defer testing.allocator.free(got.stderr);
+    try testing.expectEqual(Bundle.SystemTrust.present, try got.result);
+    try testing.expectEqualStrings("", got.stderr);
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 0), cb.map.count());
+}
+
+test "uid_dangling_current_is_broken" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    const uid_current = std.fmt.comptimePrint("parent/trust/uid/{d}/current", .{test_uid});
+    try layout.build(uid_current, null);
+    try layout.expectBroken("parent/trust", uid_current ++ "/format", "missing");
+}
+
+test "absent_root" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.expectAbsent("parent/trust");
+}
+
+test "root_parent_is_file_absent" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.tmp.dir.writeFile(testing.io, .{ .sub_path = "file", .data = "" });
+    try layout.expectAbsent("file/trust");
+}
+
+test "root_is_file_broken" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.tmp.dir.writeFile(testing.io, .{ .sub_path = "parent/trust", .data = "" });
+    try layout.expectBroken("parent/trust", "parent/trust/system/current/format", "unreadable (NotDir)");
+}
+
+test "system_current_missing_broken" {
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.tmp.dir.createDirPath(testing.io, "parent/trust/uid");
+    try layout.expectBroken("parent/trust", "parent/trust/system/current/format", "missing");
+}
+
+test "root_unreadable_is_broken" {
+    try skipIfRoot();
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    try layout.chmod("parent/trust", 0o000);
+    defer layout.chmod("parent/trust", 0o755) catch {};
+    try layout.expectBroken("parent/trust", std.fmt.comptimePrint("parent/trust/uid/{d}/current", .{test_uid}), "unreadable (AccessDenied)");
+}
+
+test "root_parent_unreadable_is_broken" {
+    try skipIfRoot();
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    try layout.chmod("parent", 0o000);
+    defer layout.chmod("parent", 0o755) catch {};
+    try layout.expectBroken("parent/trust", "parent/trust", "unreadable (AccessDenied)");
+}
+
+test "uid_dir_unreadable_is_broken" {
+    try skipIfRoot();
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    const uid_dir = std.fmt.comptimePrint("parent/trust/uid/{d}", .{test_uid});
+    try layout.build(uid_dir ++ "/current", .{ .keychain = r1_pem });
+    try layout.chmod(uid_dir, 0o000);
+    defer layout.chmod(uid_dir, 0o755) catch {};
+    try layout.expectBroken("parent/trust", uid_dir ++ "/current", "unreadable (AccessDenied)");
 }

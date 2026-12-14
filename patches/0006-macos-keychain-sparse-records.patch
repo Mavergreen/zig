@@ -1,6 +1,6 @@
 --- a/lib/std/crypto/Certificate/Bundle.zig
 +++ b/lib/std/crypto/Certificate/Bundle.zig
-@@ -176,6 +176,7 @@
+@@ -178,6 +178,7 @@
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
  pub const addMavergreenBundle = @import("Bundle/macos.zig").addMavergreenBundle;

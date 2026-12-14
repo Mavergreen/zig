@@ -5,8 +5,8 @@
 #          flight in trust_flight.zig with the case certificates in trust-certs/ and trust-extra/. ZIG_LIB_DIR,
 #          when set, is passed as --zig-lib-dir (a patched std on a host with no Mavergreen zig). Copies the
 #          host's OS CA bundle beside the test as os-bundle.pem when one exists. Every test in TESTS must
-#          pass; offmac_* tests may skip on Darwin and nowhere else, and os_bundle_loads wherever there is no
-#          OS bundle. SKIP (77) when ZIG is unset.
+#          pass; offmac_* tests may skip on Darwin and nowhere else, os_bundle_loads wherever there is no
+#          OS bundle, and *_unreadable_is_broken only as root. SKIP (77) when ZIG is unset.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 [ -n "${ZIG:-}" ] || { echo "SKIP trust-std-test: ZIG names no zig"; exit 77; }
@@ -27,7 +27,10 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   expired_anchor_skipped_not_broken unusable_but_well_formed_skipped os_bundle_loads
   broken_load_is_empty_and_refuses broken_after_deny_leaves_no_deny reload_clears_previous
   sha1_denied_anchor_dropped_at_load expired_denied_anchor_still_denied offmac_rescan_clears_compiled_fields
-  out_of_memory_is_broken_with_one_line empty_is_unset"
+  out_of_memory_is_broken_with_one_line empty_is_unset system_when_no_uid_dir uid_over_system
+  uid_dangling_current_is_broken absent_root root_parent_is_file_absent root_is_file_broken
+  system_current_missing_broken root_unreadable_is_broken root_parent_unreadable_is_broken
+  uid_dir_unreadable_is_broken"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"
@@ -43,6 +46,7 @@ for t in $TESTS; do
     OK:*) echo "ok $t" ;;
     SKIP:offmac_*:Darwin) echo "skip $t (Darwin)" ;;
     SKIP:os_bundle_loads:*) echo "skip $t (no OS CA bundle)" ;;
+    SKIP:*_unreadable_is_broken:*) [ "$(id -u)" -eq 0 ] || fail "$t skipped, but only root may skip it"; echo "skip $t (root reads mode 000)" ;;
     *) fail "$t must pass (got '${s:-not run}')" ;;
   esac
 done
