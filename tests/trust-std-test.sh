@@ -30,7 +30,7 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   out_of_memory_is_broken_with_one_line empty_is_unset system_when_no_uid_dir uid_over_system
   uid_dangling_current_is_broken absent_root root_parent_is_file_absent root_is_file_broken
   system_current_missing_broken root_unreadable_is_broken root_parent_unreadable_is_broken
-  uid_dir_unreadable_is_broken"
+  uid_dir_unreadable_is_broken build_dir_unreadable_is_broken"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"

@@ -1,85 +1,89 @@
 const std = @import("std");
 const testing = std.testing;
 const Bundle = std.crypto.Certificate.Bundle;
+const flight = @import("trust_flight.zig");
 
-const fixture_pem = @embedFile("trust-test-ca.pem");
+const r1_pem = @embedFile("trust-certs/r1.pem");
+const r2_pem = @embedFile("trust-certs/r2.pem");
 
-fn bundleAt(buf: []u8, tmp: *const testing.TmpDir, name: []const u8, data: []const u8) ![]const u8 {
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = data });
-    return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name });
+fn now() std.Io.Timestamp {
+    return std.Io.Clock.real.now(testing.io);
 }
 
-fn keychainRoots(gpa: std.mem.Allocator) !Bundle {
+/// A trust root, `trust` in a tmp dir, laid out as ca-certs installs it: each `current` a symlink to a
+/// store beside it.
+const Root = struct {
+    tmp: testing.TmpDir,
+    path_buf: [128]u8 = undefined,
+
+    fn init() Root {
+        return .{ .tmp = testing.tmpDir(.{}) };
+    }
+
+    fn deinit(root: *Root) void {
+        root.tmp.cleanup();
+    }
+
+    /// `trust/<build>/current` as a symlink to a store holding `files`.
+    fn build(root: *Root, build_dir: []const u8, files: flight.StoreFiles) !void {
+        const io = testing.io;
+        var buf: [128]u8 = undefined;
+        var store = try root.tmp.dir.createDirPathOpen(io, try std.fmt.bufPrint(&buf, "trust/{s}/store", .{build_dir}), .{});
+        defer store.close(io);
+        try flight.writeStore(store, io, files);
+        try root.tmp.dir.symLink(io, "store", try std.fmt.bufPrint(&buf, "trust/{s}/current", .{build_dir}), .{});
+    }
+
+    /// `rescanMacAt` into `cb` with this root.
+    fn rescan(root: *Root, cb: *Bundle) !void {
+        const path = try std.fmt.bufPrint(&root.path_buf, ".zig-cache/tmp/{s}/trust", .{&root.tmp.sub_path});
+        try cb.rescanMacAt(testing.allocator, testing.io, now(), path);
+    }
+};
+
+test "mac_rescan_at_absent_root" {
+    var root: Root = .init();
+    defer root.deinit();
     var cb: Bundle = .empty;
-    errdefer cb.deinit(gpa);
-    try cb.rescan(gpa, testing.io, std.Io.Clock.real.now(testing.io));
-    return cb;
-}
-
-test "keychain_roots" {
-    const gpa = testing.allocator;
-    var cb = try keychainRoots(gpa);
-    defer cb.deinit(gpa);
+    defer cb.deinit(testing.allocator);
+    try root.rescan(&cb);
+    try testing.expectEqual(Bundle.Trust.upstream, cb.trust);
     try testing.expect(cb.map.count() > 0);
 }
 
-test "bundle_adds_certs" {
-    const gpa = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [256]u8 = undefined;
-    const path = try bundleAt(&buf, &tmp, "ca-certificates.crt", fixture_pem);
-
-    var cb = try keychainRoots(gpa);
-    defer cb.deinit(gpa);
-    const before = cb.map.count();
-    cb.addMavergreenBundle(gpa, testing.io, std.Io.Clock.real.now(testing.io), path);
-    try testing.expectEqual(before + 1, cb.map.count());
+test "mac_rescan_at_present_root" {
+    var root: Root = .init();
+    defer root.deinit();
+    try root.build("system", .{ .keychain = r1_pem, .bundle = r2_pem });
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try root.rescan(&cb);
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 2), cb.map.count());
 }
 
-test "bundle_absent" {
-    const gpa = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [256]u8 = undefined;
-    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/no-such-bundle.crt", .{&tmp.sub_path});
-
-    var cb = try keychainRoots(gpa);
-    defer cb.deinit(gpa);
-    const before = cb.map.count();
-    cb.addMavergreenBundle(gpa, testing.io, std.Io.Clock.real.now(testing.io), path);
-    try testing.expectEqual(before, cb.map.count());
+test "mac_rescan_at_uid_root" {
+    var root: Root = .init();
+    defer root.deinit();
+    try root.build("system", .{ .keychain = r1_pem });
+    var buf: [32]u8 = undefined;
+    try root.build(try std.fmt.bufPrint(&buf, "uid/{d}", .{std.c.getuid()}), .{});
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try root.rescan(&cb);
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 0), cb.map.count());
 }
 
-test "bundle_unreadable" {
-    const gpa = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [256]u8 = undefined;
-    const path = try bundleAt(&buf, &tmp, "ca-certificates.crt",
-        "-----BEGIN CERTIFICATE-----\n%%% not base64 %%%\n-----END CERTIFICATE-----\n");
-
-    var cb = try keychainRoots(gpa);
-    defer cb.deinit(gpa);
-    const before = cb.map.count();
-    cb.addMavergreenBundle(gpa, testing.io, std.Io.Clock.real.now(testing.io), path);
-    try testing.expectEqual(before, cb.map.count());
-}
-
-test "bundle_malformed_after_valid" {
-    const gpa = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [256]u8 = undefined;
-    const path = try bundleAt(&buf, &tmp, "ca-certificates.crt", fixture_pem ++ "-----BEGIN CERTIFICATE-----\nMIIB\n");
-
-    var cb = try keychainRoots(gpa);
-    defer cb.deinit(gpa);
-    const before = cb.map.count();
-    const bytes_before = cb.bytes.items.len;
-    cb.addMavergreenBundle(gpa, testing.io, std.Io.Clock.real.now(testing.io), path);
-    try testing.expectEqual(before, cb.map.count());
-    try testing.expectEqual(bytes_before, cb.bytes.items.len);
+test "mac_rescan_at_broken_root" {
+    var root: Root = .init();
+    defer root.deinit();
+    try root.build("system", .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem });
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try testing.expectError(error.TrustStoreBroken, root.rescan(&cb));
+    try testing.expectEqual(Bundle.Trust.broken, cb.trust);
+    try testing.expectEqual(@as(u32, 0), cb.map.count());
 }
 
 fn putU32(list: *std.ArrayList(u8), gpa: std.mem.Allocator, v: u32) !void {
@@ -89,7 +93,7 @@ fn putU32(list: *std.ArrayList(u8), gpa: std.mem.Allocator, v: u32) !void {
 }
 
 /// A keychain file whose one certificate table lists three record slots but holds one record: an empty
-/// slot, a deleted one (unaligned offset), then the fixture certificate. record_count (1) counts records,
+/// slot, a deleted one (unaligned offset), then the certificate. record_count (1) counts records,
 /// not slots, as a keychain that has had certificates deleted does.
 fn sparseKeychain(gpa: std.mem.Allocator, der: []const u8) ![]u8 {
     var k: std.ArrayList(u8) = .empty;
@@ -111,11 +115,11 @@ fn sparseKeychain(gpa: std.mem.Allocator, der: []const u8) ![]u8 {
 test "keychain_sparse_records" {
     const gpa = testing.allocator;
     const begin = "-----BEGIN CERTIFICATE-----";
-    const b = std.mem.indexOf(u8, fixture_pem, begin).? + begin.len;
-    const e = std.mem.indexOf(u8, fixture_pem, "-----END CERTIFICATE-----").?;
+    const b = std.mem.indexOf(u8, r1_pem, begin).? + begin.len;
+    const e = std.mem.indexOf(u8, r1_pem, "-----END CERTIFICATE-----").?;
     var b64: std.ArrayList(u8) = .empty;
     defer b64.deinit(gpa);
-    for (fixture_pem[b..e]) |c| if (!std.ascii.isWhitespace(c)) try b64.append(gpa, c);
+    for (r1_pem[b..e]) |c| if (!std.ascii.isWhitespace(c)) try b64.append(gpa, c);
     const der = try gpa.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(b64.items));
     defer gpa.free(der);
     try std.base64.standard.Decoder.decode(der, b64.items);

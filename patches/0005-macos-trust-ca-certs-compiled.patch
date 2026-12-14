@@ -127,15 +127,16 @@
      cb.* = undefined;
  }
  
-@@ -89,6 +177,7 @@
+@@ -89,6 +177,8 @@
  }
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
-+pub const addMavergreenBundle = @import("Bundle/macos.zig").addMavergreenBundle;
++pub const rescanMacAt = @import("Bundle/macos.zig").rescanMacAt;
++pub const loadProcessTrust = @import("Bundle/macos.zig").loadProcessTrust;
  const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
  
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
-@@ -111,8 +200,7 @@
+@@ -111,8 +201,7 @@
          "/system/etc/security/cacerts", // Android
      };
  
@@ -145,7 +146,7 @@
  
      scan: {
          for (cert_file_paths) |cert_file_path| {
-@@ -138,8 +226,7 @@
+@@ -138,8 +227,7 @@
  const RescanWithPathError = AddCertsFromFilePathError;
  
  fn rescanWithPath(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, cert_file_path: []const u8) RescanWithPathError!void {
@@ -155,7 +156,7 @@
      try addCertsFromFilePathAbsolute(cb, gpa, io, now, cert_file_path);
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
  }
-@@ -147,8 +234,7 @@
+@@ -147,8 +235,7 @@
  const RescanWindowsError = Allocator.Error || ParseCertError || std.posix.UnexpectedError || error{FileNotFound};
  
  fn rescanWindows(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanWindowsError!void {
@@ -167,61 +168,63 @@
  
 --- a/lib/std/crypto/Certificate/Bundle/macos.zig
 +++ b/lib/std/crypto/Certificate/Bundle/macos.zig
-@@ -9,8 +9,7 @@
- pub const RescanMacError = Allocator.Error || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || Bundle.ParseCertError || error{EndOfStream};
+@@ -6,11 +6,22 @@
+ const Allocator = std.mem.Allocator;
+ const Bundle = @import("../Bundle.zig");
+ 
+-pub const RescanMacError = Allocator.Error || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || Bundle.ParseCertError || error{EndOfStream};
++pub const RescanMacError = Allocator.Error || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || Bundle.ParseCertError || error{ EndOfStream, TrustStoreBroken };
  
  pub fn rescanMac(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanMacError!void {
 -    cb.bytes.clearRetainingCapacity();
 -    cb.map.clearRetainingCapacity();
-+    cb.clearRetainingCapacity();
++    return rescanMacAt(cb, gpa, io, now, Bundle.mavergreen_trust_root);
++}
++
++/// Replaces the contents of `cb` with the build ca-certs compiled for this user, or for the system,
++/// under `trust_root` (`cb.trust == .compiled`). When there is no `trust_root`, ca-certs is not
++/// installed: one line says so, and the keychains' roots are read as upstream Zig reads them
++/// (`cb.trust == .upstream`). A broken build is `error.TrustStoreBroken`, never the keychains.
++pub fn rescanMacAt(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, trust_root: []const u8) RescanMacError!void {
++    switch (try Bundle.loadSystemTrust(cb, gpa, io, now, trust_root, std.c.getuid())) {
++        .present => return,
++        .absent => {},
++    }
++    reportMissing(io, trust_root);
  
      const keychain_paths = [2][]const u8{
          "/System/Library/Keychains/SystemRootCertificates.keychain",
-@@ -31,9 +30,44 @@
-         };
+@@ -32,6 +43,30 @@
      }
  
-+    addMavergreenBundle(cb, gpa, io, now, mavergreen_bundle_path);
-+
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
- }
- 
-+/// Mavergreen's ca-certs bundle. Optional: when it is installed, its roots join the keychain's.
-+pub const mavergreen_bundle_path = "/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt";
-+
-+/// Adds the PEM bundle at `path` to `cb`, all of it or none of it. An absent bundle adds nothing;
-+/// one that cannot be read or parsed is skipped with one warning, leaving `cb` as it was.
-+pub fn addMavergreenBundle(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, path: []const u8) void {
-+    addPemBundle(cb, gpa, io, now, path) catch |err| switch (err) {
-+        error.FileNotFound => {},
-+        else => std.log.warn("skipping the ca-certs bundle {s}: {s}", .{ path, @errorName(err) }),
-+    };
++    cb.trust = .upstream;
 +}
 +
-+fn addPemBundle(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, path: []const u8) !void {
-+    var file = try Io.Dir.cwd().openFile(io, path, .{});
-+    defer file.close(io);
-+    var file_reader = file.reader(io, &.{});
-+
-+    var extra: Bundle = .empty;
-+    defer extra.deinit(gpa);
-+    try extra.addCertsFromFile(gpa, &file_reader, now.toSeconds());
-+    if (extra.map.count() == 0) return error.NoCertificates;
-+
-+    try cb.bytes.ensureUnusedCapacity(gpa, extra.bytes.items.len);
-+    try cb.map.ensureUnusedCapacityContext(gpa, extra.map.count(), .{ .cb = cb });
-+    var it = extra.map.valueIterator();
-+    while (it.next()) |start| {
-+        const cert = std.crypto.Certificate.der.Element.parse(extra.bytes.items, start.*) catch unreachable;
-+        const cert_start: u32 = @intCast(cb.bytes.items.len);
-+        cb.bytes.appendSliceAssumeCapacity(extra.bytes.items[start.*..cert.slice.end]);
-+        cb.parseCert(gpa, cert_start, now.toSeconds()) catch unreachable;
++/// Replaces the contents of `cb` with this process's trust, from the installed ca-certs, without
++/// reading the keychains: the compiled build (`.compiled`), or, when ca-certs is not installed, no
++/// anchors and no deny (`.upstream`), with one line saying so. A broken build is
++/// `error.TrustStoreBroken`.
++pub fn loadProcessTrust(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) Bundle.LoadTrustError!void {
++    switch (try Bundle.loadSystemTrust(cb, gpa, io, now, Bundle.mavergreen_trust_root, std.c.getuid())) {
++        .present => {},
++        .absent => {
++            reportMissing(io, Bundle.mavergreen_trust_root);
++            cb.trust = .upstream;
++        },
 +    }
 +}
 +
++/// Writes `zig: ca-certs is not installed (no <trust_root>); trusting as upstream Zig does` to
++/// stderr in one write.
++fn reportMissing(io: Io, trust_root: []const u8) void {
++    var buf: [Io.Dir.max_path_bytes + 128]u8 = undefined;
++    const line = std.fmt.bufPrint(&buf, "zig: ca-certs is not installed (no {s}); trusting as upstream Zig does\n", .{trust_root}) catch
++        "zig: ca-certs is not installed; trusting as upstream Zig does\n";
++    Io.File.stderr().writeStreamingAll(io, line) catch {};
+ }
+ 
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
-     const db_header = try reader.takeStruct(ApplDbHeader, .big);
-     assert(mem.eql(u8, &db_header.signature, "kych"));
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
 @@ -0,0 +1,304 @@

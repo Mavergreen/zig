@@ -680,3 +680,13 @@ test "uid_dir_unreadable_is_broken" {
     defer layout.chmod(uid_dir, 0o755) catch {};
     try layout.expectBroken("parent/trust", uid_dir ++ "/current", "unreadable (AccessDenied)");
 }
+
+test "build_dir_unreadable_is_broken" {
+    try skipIfRoot();
+    var layout: Layout = try .init();
+    defer layout.deinit();
+    try layout.build("parent/trust/system/current", .{ .keychain = r1_pem });
+    try layout.chmod("parent/trust/system/store", 0o000);
+    defer layout.chmod("parent/trust/system/store", 0o755) catch {};
+    try layout.expectBroken("parent/trust", "parent/trust/system/current/format", "unreadable (AccessDenied)");
+}
