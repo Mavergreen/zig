@@ -87,7 +87,7 @@ test "mac_rescan_at_uid_root" {
 test "mac_rescan_at_broken_root" {
     var root: Root = .init();
     defer root.deinit();
-    try root.build("system", .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem });
+    try root.build("system", .{ .format = "mavergreen-trust 3\n", .keychain = r1_pem });
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     try testing.expectError(error.TrustStoreBroken, root.rescan(&cb));

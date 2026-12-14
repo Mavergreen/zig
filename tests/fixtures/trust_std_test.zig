@@ -161,6 +161,7 @@ fn expectBrokenInto(
     try testing.expectEqual(@as(usize, 0), cb.bytes.items.len);
     try testing.expectEqual(@as(u32, 0), cb.deny_sha256.count());
     try testing.expectEqual(@as(u32, 0), cb.deny_sha1.count());
+    try testing.expectEqual(@as(u32, 0), cb.deny_tbs_sha256.count());
     try testing.expectEqual(@as(usize, 0), cb.denied_anchors.items.len);
     const line = try std.fmt.allocPrint(testing.allocator, "zig: {s}/{s}: {s}; trusting nothing\n", .{ &load.path, file, reason });
     defer testing.allocator.free(line);
@@ -225,7 +226,7 @@ fn subjectOf(pem: []const u8, buf: []u8) ![]const u8 {
 test "format_exact_line" {
     for ([_][]const u8{ "mavergreen-trust 1", "mavergreen-trust 1\n", "mavergreen-trust 1\nmore\n" }) |f|
         try expectLoads(.{ .format = f });
-    for ([_][]const u8{ "mavergreen-trust 1\r\n", "mavergreen-trust 10\n", "mavergreen-trust 2\n", "" }) |f|
+    for ([_][]const u8{ "mavergreen-trust 1\r\n", "mavergreen-trust 10\n", "mavergreen-trust 3\n", "" }) |f|
         try expectBroken(.{ .format = f }, "format", "unknown format");
     try expectBroken(.{ .format = null }, "format", "missing");
 }
@@ -426,7 +427,7 @@ test "broken_load_is_empty_and_refuses" {
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     const deny = try sha256Line(r2_pem);
-    try expectBrokenInto(&cb, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem, .deny = &deny }, null, "format", "unknown format");
+    try expectBrokenInto(&cb, .{ .format = "mavergreen-trust 3\n", .keychain = r1_pem, .deny = &deny }, null, "format", "unknown format");
     try testing.expectError(error.TrustStoreBroken, verifyAnchorOf(&cb, leaf_r1_pem));
 }
 
@@ -719,7 +720,7 @@ fn sha1Line(pem: []const u8) ![5 + 40]u8 {
 
 /// A broken store in `cb`, its one line asserted.
 fn loadBroken(cb: *Bundle) !void {
-    try expectBrokenInto(cb, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem }, null, "format", "unknown format");
+    try expectBrokenInto(cb, .{ .format = "mavergreen-trust 3\n", .keychain = r1_pem }, null, "format", "unknown format");
 }
 
 test "denied_leaf_sha256" {
@@ -1033,4 +1034,153 @@ test "denied_in_second_certificate_message" {
     defer testing.allocator.free(second);
     const chains: []const []const []const u8 = &.{ &.{first}, &.{second} };
     try testing.expectEqual(flight.Verdict.denied, try flight.verifyChains(testing.allocator, testing.io, chains, host, .{ .bundle = &cb }, null));
+}
+
+// Format 2: `tbs-sha256` deny lines, the SHA-256 of the tbsCertificate TLV, which is all the issuer
+// signs, so no re-encoding of the certificate around it (an ECDSA s flipped to n - s, say) escapes.
+
+/// The tbsCertificate TLV of `d`.
+fn tbsOf(d: []const u8) ![]const u8 {
+    const der = Certificate.der;
+    const cert = try der.Element.parse(d, 0);
+    const tbs = try der.Element.parse(d, cert.slice.start);
+    return d[cert.slice.start..tbs.slice.end];
+}
+
+fn tbsLine(pem: []const u8) ![11 + 64]u8 {
+    const d = try derOf(pem);
+    defer testing.allocator.free(d);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(try tbsOf(d), &digest, .{});
+    return "tbs-sha256 ".* ++ std.fmt.bytesToHex(digest, .lower);
+}
+
+fn sha256Of(d: []const u8) [32]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(d, &digest, .{});
+    return digest;
+}
+
+/// A minimal DER INTEGER holding the unsigned big-endian `magnitude`.
+fn derInteger(buf: *[40]u8, magnitude: []const u8) []const u8 {
+    var m = magnitude;
+    while (m.len > 1 and m[0] == 0) m = m[1..];
+    const pad: usize = if (m[0] & 0x80 != 0) 1 else 0;
+    buf[0] = 0x02;
+    buf[1] = @intCast(m.len + pad);
+    buf[2] = 0;
+    @memcpy(buf[2 + pad ..][0..m.len], m);
+    return buf[0 .. 2 + pad + m.len];
+}
+
+/// `pem`'s P-256 ECDSA certificate with its signature's s replaced by n - s: as valid, re-encoded
+/// minimally, and a different whole-certificate digest. Free with testing.allocator.
+fn withFlippedS(pem: []const u8) ![]u8 {
+    const d = try derOf(pem);
+    defer testing.allocator.free(d);
+    const der = Certificate.der;
+    const cert = try der.Element.parse(d, 0);
+    const tbs = try der.Element.parse(d, cert.slice.start);
+    const alg = try der.Element.parse(d, tbs.slice.end);
+    const bits = try der.Element.parse(d, alg.slice.end);
+    try testing.expectEqual(@as(u8, 0), d[bits.slice.start]); // no unused bits
+    const sig = try der.Element.parse(d, bits.slice.start + 1);
+    const r = try der.Element.parse(d, sig.slice.start);
+    const s_elem = try der.Element.parse(d, r.slice.end);
+    try testing.expect(s_elem.slice.end - s_elem.slice.start <= 33);
+    var s_bytes: [33]u8 = @splat(0);
+    const s_len = s_elem.slice.end - s_elem.slice.start;
+    @memcpy(s_bytes[33 - s_len ..], d[s_elem.slice.start..s_elem.slice.end]);
+    const s_value = std.mem.readInt(u264, &s_bytes, .big);
+    const n: u264 = std.crypto.ecc.P256.scalar.field_order;
+    var flipped: [33]u8 = undefined;
+    std.mem.writeInt(u264, &flipped, n - s_value, .big);
+
+    var s_buf: [40]u8 = undefined;
+    const new_s = derInteger(&s_buf, &flipped);
+    const r_tlv = d[sig.slice.start..r.slice.end];
+    var h1: [4]u8 = undefined;
+    var h2: [4]u8 = undefined;
+    var h3: [4]u8 = undefined;
+    const sig_header = derHeader(&h1, 0x30, r_tlv.len + new_s.len);
+    const bits_header = derHeader(&h2, 0x03, 1 + sig_header.len + r_tlv.len + new_s.len);
+    const outer_len = (alg.slice.end - cert.slice.start) + bits_header.len + 1 + sig_header.len + r_tlv.len + new_s.len;
+    return std.mem.concat(testing.allocator, u8, &.{
+        derHeader(&h3, 0x30, outer_len), d[cert.slice.start..alg.slice.end], bits_header, &.{0x00}, sig_header, r_tlv, new_s,
+    });
+}
+
+test "format_2_accepted" {
+    for ([_][]const u8{ "mavergreen-trust 2", "mavergreen-trust 2\n", "mavergreen-trust 2\nmore\n" }) |f|
+        try expectLoads(.{ .format = f });
+}
+
+test "format_3_broken" {
+    for ([_][]const u8{ "mavergreen-trust 3\n", "mavergreen-trust 2\r\n", "mavergreen-trust 20\n" }) |f|
+        try expectBroken(.{ .format = f }, "format", "unknown format");
+}
+
+test "tbs_line_in_format_1_broken" {
+    const line = try tbsLine(leaf_r1_pem);
+    const deny = "# c\n" ++ line ++ "\n";
+    try expectBroken(.{ .deny = deny }, "deny", "malformed line 2");
+}
+
+test "tbs_lines_malformed_in_format_2" {
+    const line = try tbsLine(leaf_r1_pem);
+    var upper = line;
+    for (upper[11..]) |*c| c.* = std.ascii.toUpper(c.*);
+    for ([_][]const u8{ line[0..74] ++ "\n", upper ++ "\n", line ++ " \n", "tbs-sha1 " ++ line[11..51] ++ "\n" }) |deny|
+        try expectBroken(.{ .format = "mavergreen-trust 2\n", .deny = deny }, "deny", "malformed line 1");
+}
+
+test "tbs_deny_refuses_reencoded_leaf" {
+    const flipped = try withFlippedS(leaf_r1_pem);
+    defer testing.allocator.free(flipped);
+    const original = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(original);
+    try testing.expect(!std.mem.eql(u8, &sha256Of(original), &sha256Of(flipped)));
+    try testing.expectEqualSlices(u8, try tbsOf(original), try tbsOf(flipped));
+    try testing.expect(Bundle.isStrictCertificate(flipped));
+
+    // A whole-certificate line does not catch the flipped leaf, which still verifies.
+    var by_cert: Bundle = .empty;
+    defer by_cert.deinit(testing.allocator);
+    const cert_line = try sha256Line(leaf_r1_pem);
+    try loadStore(&by_cert, .{ .keychain = r1_pem, .deny = &cert_line });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOfDer(&.{original}, .{ .bundle = &by_cert }));
+    try testing.expectEqual(flight.Verdict.accept, try verdictOfDer(&.{flipped}, .{ .bundle = &by_cert }));
+
+    // A tbs line catches both.
+    var by_tbs: Bundle = .empty;
+    defer by_tbs.deinit(testing.allocator);
+    const line = try tbsLine(leaf_r1_pem);
+    try loadStore(&by_tbs, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem, .deny = &line });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOfDer(&.{original}, .{ .bundle = &by_tbs }));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOfDer(&.{flipped}, .{ .bundle = &by_tbs }));
+}
+
+test "tbs_deny_filters_anchor_at_load" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const line = try tbsLine(r1_pem);
+    try loadStore(&cb, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem ++ r2_pem, .deny = &line });
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 1), cb.map.count());
+    try testing.expectEqual(@as(usize, 1), cb.denied_anchors.items.len);
+    var buf: [256]u8 = undefined;
+    try testing.expectEqual(@as(?u32, null), cb.find(try subjectOf(r1_pem, &buf)));
+    try testing.expectError(error.CertificateDenied, verifyAnchorOf(&cb, leaf_r1_pem));
+}
+
+test "format_1_store_unchanged" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = "# c\n\n" ++ try sha256Line(i1_pem) ++ "\nsha1 " ++ try hexDigest(std.crypto.hash.Sha1, leaf_r2_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .bundle = r2_pem, .deny = deny });
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 2), cb.map.count());
+    try testing.expectEqual(flight.Verdict.accept, try verifyLeafR1(&cb, host));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r2_pem, host, .{ .bundle = &cb }, null));
 }
