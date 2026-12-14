@@ -56,19 +56,19 @@
 +pub fn verifyAnchor(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) VerifyError![]const u8 {
 +    if (cb.trust == .broken) return error.TrustStoreBroken;
 +    const bytes_index = cb.find(subject.issuer()) orelse
-+        return if (cb.deniedIssuerOf(subject, now_sec)) error.CertificateDenied else error.CertificateIssuerNotFound;
++        return if (cb.deniedIssuerOf(subject)) error.CertificateDenied else error.CertificateIssuerNotFound;
 +    const anchor = cb.bytes.items[bytes_index..(der.Element.parse(cb.bytes.items, bytes_index) catch unreachable).slice.end];
 +    if (cb.isDenied(anchor)) return error.CertificateDenied;
      const issuer_cert: Certificate = .{
          .buffer = cb.bytes.items,
          .index = bytes_index,
-@@ -38,9 +82,53 @@
+@@ -38,9 +82,62 @@
      // Every certificate in the bundle is pre-parsed before adding it, ensuring
      // that parsing will succeed here.
      const issuer = issuer_cert.parse() catch unreachable;
 -    try subject.verify(issuer, now_sec);
 +    subject.verify(issuer, now_sec) catch |err|
-+        return if (cb.deniedIssuerOf(subject, now_sec)) error.CertificateDenied else err;
++        return if (cb.deniedIssuerOf(subject)) error.CertificateDenied else err;
 +    return anchor;
 +}
 +
@@ -95,13 +95,22 @@
 +    return false;
 +}
 +
-+/// Whether one of the anchors the deny list dropped at load issued `subject`. Expiry is not
-+/// checked: these anchors never establish trust, they only name a refusal.
-+fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) bool {
++/// Whether the anchor `der_bytes` is on the deny list as stored, or in the canonical form openssl's
++/// X509_digest hashes: its outer SEQUENCE, signatureAlgorithm and signature under the shortest
++/// length headers, its tbsCertificate verbatim. An anchor a caller supplies may be re-encoded so.
++pub fn isDeniedAnchor(cb: *const Bundle, der_bytes: []const u8) bool {
++    return cb.isDenied(der_bytes) or @import("Bundle/mavergreen_trust.zig").isCanonicallyDenied(cb, der_bytes);
++}
++
++/// Whether one of the anchors the deny list dropped at load issued `subject`. Only the signature
++/// is checked, not the subject's or the anchor's validity: these anchors never establish trust,
++/// they only name a refusal, and an expired leaf under a denied root is denied, as openssl says.
++fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed) bool {
 +    for (cb.denied_anchors.items) |index| {
 +        const anchor = (Certificate{ .buffer = cb.bytes.items, .index = index }).parse() catch continue;
 +        if (!mem.eql(u8, anchor.subject(), subject.issuer())) continue;
-+        subject.verify(anchor, now_sec) catch continue;
++        const signed_at = std.math.cast(i64, subject.validity.not_before) orelse continue;
++        subject.verify(anchor, signed_at) catch continue;
 +        return true;
 +    }
 +    return false;
@@ -117,7 +126,7 @@
  /// The returned bytes become invalid after calling any of the rescan functions
  /// or add functions.
  pub fn find(cb: Bundle, subject_name: []const u8) ?u32 {
-@@ -60,9 +148,24 @@
+@@ -60,9 +157,24 @@
      return cb.map.getAdapted(subject_name, Adapter{ .cb = cb });
  }
  
@@ -142,7 +151,7 @@
      cb.* = undefined;
  }
  
-@@ -89,6 +192,8 @@
+@@ -89,6 +201,8 @@
  }
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
@@ -151,7 +160,7 @@
  const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
  
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
-@@ -111,8 +216,7 @@
+@@ -111,8 +225,7 @@
          "/system/etc/security/cacerts", // Android
      };
  
@@ -161,7 +170,7 @@
  
      scan: {
          for (cert_file_paths) |cert_file_path| {
-@@ -138,8 +242,7 @@
+@@ -138,8 +251,7 @@
  const RescanWithPathError = AddCertsFromFilePathError;
  
  fn rescanWithPath(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, cert_file_path: []const u8) RescanWithPathError!void {
@@ -171,7 +180,7 @@
      try addCertsFromFilePathAbsolute(cb, gpa, io, now, cert_file_path);
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
  }
-@@ -147,8 +250,7 @@
+@@ -147,8 +259,7 @@
  const RescanWindowsError = Allocator.Error || ParseCertError || std.posix.UnexpectedError || error{FileNotFound};
  
  fn rescanWindows(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanWindowsError!void {
@@ -246,7 +255,7 @@
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,413 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -533,6 +542,50 @@
 +    return outerLayer(der_bytes, .lenient) != null;
 +}
 +
++/// Whether the SHA-256 or SHA-1 of the canonical form of `der_bytes`, a well-formed certificate,
++/// is on `cb`'s deny list: the form openssl's X509_digest hashes, with the outer SEQUENCE, the
++/// signatureAlgorithm and the signature BIT STRING under the shortest length headers, and the
++/// tbsCertificate verbatim, as openssl keeps it. Hashed piece by piece; nothing is allocated.
++pub fn isCanonicallyDenied(cb: *const Bundle, der_bytes: []const u8) bool {
++    if (cb.deny_sha256.count() == 0 and cb.deny_sha1.count() == 0) return false;
++    const outer = outerLayer(der_bytes, .lenient) orelse return false;
++    const tbs = der_bytes[outer.tbs_start..outer.tbs.slice.end];
++    const algorithm = der_bytes[outer.algorithm.slice.start..outer.algorithm.slice.end];
++    const signature = der_bytes[outer.signature.slice.start..outer.signature.slice.end];
++    var algorithm_buf: [6]u8 = undefined;
++    const algorithm_header = minimalHeader(&algorithm_buf, 0x30, algorithm.len);
++    var signature_buf: [6]u8 = undefined;
++    const signature_header = minimalHeader(&signature_buf, 0x03, signature.len);
++    var certificate_buf: [6]u8 = undefined;
++    const certificate_header = minimalHeader(&certificate_buf, 0x30, tbs.len + algorithm_header.len +
++        algorithm.len + signature_header.len + signature.len);
++    const pieces = [_][]const u8{ certificate_header, tbs, algorithm_header, algorithm, signature_header, signature };
++
++    var sha256 = std.crypto.hash.sha2.Sha256.init(.{});
++    var sha1 = std.crypto.hash.Sha1.init(.{});
++    for (pieces) |piece| {
++        sha256.update(piece);
++        sha1.update(piece);
++    }
++    return cb.deny_sha256.contains(sha256.finalResult()) or cb.deny_sha1.contains(sha1.finalResult());
++}
++
++/// The DER header of a `tag` element with `len` bytes of contents, its length in the shortest form.
++fn minimalHeader(buf: *[6]u8, tag: u8, len: usize) []const u8 {
++    buf[0] = tag;
++    if (len < 0x80) {
++        buf[1] = @intCast(len);
++        return buf[0..2];
++    }
++    var len_bytes: u8 = 0;
++    var rest = len;
++    while (rest != 0) : (rest >>= 8) len_bytes += 1;
++    buf[1] = 0x80 | len_bytes;
++    var i: u8 = 0;
++    while (i < len_bytes) : (i += 1) buf[2 + i] = @truncate(len >> @intCast(8 * (len_bytes - 1 - i)));
++    return buf[0 .. 2 + len_bytes];
++}
++
 +/// The tbsCertificate of `der_bytes`, its whole TLV, when `der_bytes` is a well-formed certificate.
 +pub fn tbsCertificate(der_bytes: []const u8) ?[]const u8 {
 +    const outer = outerLayer(der_bytes, .lenient) orelse return null;
@@ -562,7 +615,7 @@
 +    strict,
 +};
 +
-+const OuterLayer = struct { tbs_start: u32, tbs: der.Element, algorithm: der.Element };
++const OuterLayer = struct { tbs_start: u32, tbs: der.Element, algorithm: der.Element, signature: der.Element };
 +
 +fn outerLayer(der_bytes: []const u8, length: Length) ?OuterLayer {
 +    if (der_bytes.len > std.math.maxInt(u32)) return null;
@@ -573,7 +626,7 @@
 +    const algorithm = element(der_bytes, tbs.slice.end, limit, .sequence, length) orelse return null;
 +    const signature = element(der_bytes, algorithm.slice.end, limit, .bitstring, length) orelse return null;
 +    if (signature.slice.end != limit) return null;
-+    return .{ .tbs_start = certificate.slice.start, .tbs = tbs, .algorithm = algorithm };
++    return .{ .tbs_start = certificate.slice.start, .tbs = tbs, .algorithm = algorithm, .signature = signature };
 +}
 +
 +/// The universal-class element of type `tag` at `index`, as `header` finds it.

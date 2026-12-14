@@ -49,7 +49,7 @@
                                      defer ca.lock.unlockShared(ca.io);
 -                                    break :verify ca.bundle.verify(subject, now_sec);
 +                                    const anchor = ca.bundle.verifyAnchor(subject, now_sec) catch |err| break :verify err;
-+                                    const denied = if (veto) |store| store.isDenied(anchor) else false;
++                                    const denied = if (veto) |store| store.isDeniedAnchor(anchor) else false;
 +                                    break :verify if (denied) error.CertificateDenied else {};
                                  }) {
                                      handshake_state = .trust_chain_established;

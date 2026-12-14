@@ -40,7 +40,7 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   long_form_length_denied_anchor_denied
   denied_in_second_certificate_message format_2_accepted format_3_broken tbs_line_in_format_1_broken
   tbs_lines_malformed_in_format_2 tbs_deny_refuses_reencoded_leaf tbs_deny_filters_anchor_at_load
-  format_1_store_unchanged"
+  format_1_store_unchanged caller_bundle_reencoded_anchor_denied expired_leaf_under_unsent_denied_root_denied"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"

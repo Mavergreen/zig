@@ -1184,3 +1184,54 @@ test "format_1_store_unchanged" {
     try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
     try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r2_pem, host, .{ .bundle = &cb }, null));
 }
+
+// A caller's anchor is vetoed in the form openssl's X509_digest sees: the outer SEQUENCE, the
+// signatureAlgorithm and the signature under minimal length headers, the tbsCertificate verbatim.
+// So a denied root re-encoded with a long-form length in a caller's bundle is still denied.
+
+test "caller_bundle_reencoded_anchor_denied" {
+    const io = testing.io;
+    const d = try withLongFormLength(r1_pem);
+    defer testing.allocator.free(d);
+    const pem = try pemOf(d);
+    defer testing.allocator.free(pem);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "r1-long.pem", .data = pem });
+    var caller: Bundle = .empty;
+    defer caller.deinit(testing.allocator);
+    try caller.addCertsFromFilePath(testing.allocator, io, now(), tmp.dir, "r1-long.pem");
+    try testing.expectEqual(@as(u32, 1), caller.map.count());
+
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    const deny = try sha256Line(r1_pem);
+    try loadStore(&store, .{ .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, &store));
+
+    var store_sha1: Bundle = .empty;
+    defer store_sha1.deinit(testing.allocator);
+    const deny_sha1 = try sha1Line(r1_pem);
+    try loadStore(&store_sha1, .{ .deny = &deny_sha1 });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, &store_sha1));
+}
+
+// The denied root a chain reaches, though never sent, makes it denied whatever else is wrong with
+// the leaf: an expired leaf under it is denied, not untrusted, as openssl reports it.
+
+test "expired_leaf_under_unsent_denied_root_denied" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(r1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem ++ r2_pem, .deny = &deny });
+    const leaf = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    const after_expiry: std.Io.Timestamp = .{ .nanoseconds = @as(i96, 4102444800 + 86400) * std.time.ns_per_s }; // 2100-01-02
+    const chains: []const []const []const u8 = &.{&.{leaf}};
+    try testing.expectEqual(flight.Verdict.denied, try flight.verifyChainsAt(testing.allocator, testing.io, chains, host, .{ .bundle = &cb }, null, after_expiry));
+    // Control: the same leaf under a store holding r1, undenied, is refused as expired.
+    var other: Bundle = .empty;
+    defer other.deinit(testing.allocator);
+    try loadStore(&other, .{ .keychain = r1_pem });
+    try testing.expectEqualDeep(flight.Verdict{ .untrusted = error.CertificateExpired }, try flight.verifyChainsAt(testing.allocator, testing.io, chains, host, .{ .bundle = &other }, null, after_expiry));
+}

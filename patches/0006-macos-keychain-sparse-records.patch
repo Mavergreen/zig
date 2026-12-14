@@ -1,6 +1,6 @@
 --- a/lib/std/crypto/Certificate/Bundle.zig
 +++ b/lib/std/crypto/Certificate/Bundle.zig
-@@ -194,6 +194,7 @@
+@@ -203,6 +203,7 @@
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
  pub const rescanMacAt = @import("Bundle/macos.zig").rescanMacAt;
  pub const loadProcessTrust = @import("Bundle/macos.zig").loadProcessTrust;

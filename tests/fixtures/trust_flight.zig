@@ -71,6 +71,19 @@ pub fn verifyChains(
     ca: CaMode,
     trust_store: ?*const Bundle,
 ) !Verdict {
+    return verifyChainsAt(gpa, io, chains, host, ca, trust_store, std.Io.Clock.real.now(io));
+}
+
+/// As `verifyChains`, with the handshake's clock reading `now`.
+pub fn verifyChainsAt(
+    gpa: Allocator,
+    io: std.Io,
+    chains: []const []const []const u8,
+    host: ?[]const u8,
+    ca: CaMode,
+    trust_store: ?*const Bundle,
+    now: std.Io.Timestamp,
+) !Verdict {
     const input_bytes = try serverFlight(gpa, chains);
     defer gpa.free(input_bytes);
     var input: std.Io.Reader = .fixed(input_bytes);
@@ -88,7 +101,7 @@ pub fn verifyChains(
         .write_buffer = &.{},
         .read_buffer = &.{},
         .entropy = &entropy,
-        .realtime_now = std.Io.Clock.real.now(io),
+        .realtime_now = now,
         .trust_store = trust_store,
     };
 
