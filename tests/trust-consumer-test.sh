@@ -19,9 +19,11 @@
 #              malformed, so the store is broken;
 #            - uid/<uid>/current wins over system/current, and system/current serves without it;
 #              no var/trust is absent, silently; an unreadable var/trust is a broken store;
-#            - Darwin only: rescanning with no var/trust says ca-certs is not installed, once, and
-#              trusts the keychains; with ca-certs installed, the process's own store is compiled with
-#              at least 100 anchors, silently, and .self_signed accepts r1 under it.
+#            - Darwin only: ca-certs must be installed (the zig pkgs require it), so no
+#              /usr/local/mavergreen/ca-certs/var/trust, or a dangling one, fails; the process's own
+#              store is compiled with at least 100 anchors, silently, and .self_signed accepts r1 under
+#              it; rescanning with no var/trust says ca-certs is not installed, once, and trusts the
+#              keychains.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL trust-consumer-test: $1"; exit 1; }
@@ -69,14 +71,14 @@ want() { # LABEL VERDICT STDERR(empty|contains:TEXT): VERDICT is the first two w
 }
 key() { sed -n "s/^$2=//p" "$1/case" | head -n 1; }
 
-ran=0
+ran=0; skipped=""
 for d in "$TC"/consumer/*/; do
   d="${d%/}"; name="$(basename "$d")"
   exp="$(key "$d" expect)"; [ "$exp" = accept ] || exp="refuse $(key "$d" reason)"
   es="$(key "$d" expect-stderr)"
   store "$d/outputs"
   if [ "$(key "$d" unreadable)" = outputs ]; then
-    [ "$(id -u)" != 0 ] || { echo "not run (root): $name"; continue; }
+    [ "$(id -u)" != 0 ] || { echo "not run (root): $name"; skipped="$skipped $name"; continue; }
     chmod 000 "$STORE"
   fi
   run store "$STORE" "$d/chain.pem"
@@ -84,7 +86,7 @@ for d in "$TC"/consumer/*/; do
   want "$name" "$exp" "$(echo "$es" | sed "s|\\\$STORE|$STORE|")"
   ran=$((ran + 1))
 done
-[ "$ran" -ge 17 ] || fail "only $ran consumer cases ran"
+[ "$ran" -ge 17 ] || fail "only $ran consumer cases ran${skipped:+ (${skipped# }: needs a non-root user)}"
 
 K="$TC/consumer"
 C001="$K/001-bundle-root-accepts"
@@ -153,20 +155,17 @@ if [ "$(uname -s)" != Darwin ]; then
   echo "not run (Darwin only): the installed store is compiled, with at least 100 anchors"
   echo "not run (Darwin only): .self_signed accepts r1 under the installed store"
 else
+  I=/usr/local/mavergreen/ca-certs/var/trust
+  [ -e "$I" ] || fail "no installed ca-certs at $I (missing, or a dangling symlink): the zig pkgs require ca-certs"
+  run installed
+  set -- $GOT
+  [ "$1" = compiled ] && [ "$2" -ge 100 ] || fail "the installed store: '$GOT', not compiled with at least 100 anchors (stderr: $(cat "$W/err"))"
+  [ ! -s "$W/err" ] || fail "the installed store: expected no stderr, got: $(cat "$W/err")"
+  echo "ok: the installed store is compiled, with $2 anchors"
+  run process-self-signed "$TC/certs/r1.pem"
+  want ".self_signed accepts r1 under the installed store" accept empty
   run rescan-at "$W/none/var/trust" "$C001/chain.pem"
   want "rescanning with no var/trust trusts the keychains, saying so once" "refuse untrusted" "contains:ca-certs is not installed"
-  if [ -e /usr/local/mavergreen/ca-certs/var/trust ]; then
-    run installed
-    set -- $GOT
-    [ "$1" = compiled ] && [ "$2" -ge 100 ] || fail "the installed store: '$GOT', not compiled with at least 100 anchors (stderr: $(cat "$W/err"))"
-    [ ! -s "$W/err" ] || fail "the installed store: expected no stderr, got: $(cat "$W/err")"
-    echo "ok: the installed store is compiled, with $2 anchors"
-    run process-self-signed "$TC/certs/r1.pem"
-    want ".self_signed accepts r1 under the installed store" accept empty
-  else
-    echo "not run (no installed ca-certs): the installed store is compiled, with at least 100 anchors"
-    echo "not run (no installed ca-certs): .self_signed accepts r1 under the installed store"
-  fi
 fi
 
 echo "trust-consumer-test: ok ($ran table cases)"
