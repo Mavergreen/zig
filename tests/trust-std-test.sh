@@ -36,7 +36,8 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   self_signed_pin_denied self_signed_accepts_undenied self_signed_refused_by_broken_store
   no_verification_unchanged offmac_caller_bundle_upstream denied_leaf_trailing_byte
   denied_intermediate_long_form_length denied_leaf_outer_sigalg_mismatch undenied_leaf_trailing_byte_refused
-  strict_control_accepts outer_sigalg_mismatch_anchor_broken long_form_length_anchor_broken
+  strict_control_accepts long_form_length_anchor_skipped outer_sigalg_mismatch_anchor_skipped
+  long_form_length_denied_anchor_denied
   denied_in_second_certificate_message"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }

@@ -954,20 +954,56 @@ test "strict_control_accepts" {
     try testing.expectEqual(flight.Verdict.accept, try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
 }
 
-test "outer_sigalg_mismatch_anchor_broken" {
-    const d = try withOuterSigalgParams(r1_pem);
-    defer testing.allocator.free(d);
-    const pem = try pemOf(d);
+// In the store, an anchor whose outer layer is well-formed but not strict DER (BER lengths, as a
+// user-added keychain root may have, or an outer signatureAlgorithm unequal to the tbs one) is
+// skipped like an unusable certificate, not broken; denied, it still makes a chain reaching it denied.
+
+/// `der_bytes` as one PEM block followed by r2. Free with testing.allocator.
+fn beforeR2(der_bytes: []const u8) ![]u8 {
+    const pem = try pemOf(der_bytes);
     defer testing.allocator.free(pem);
-    try expectBroken(.{ .keychain = pem }, "keychain-anchors.pem", "certificate block 1 is not a certificate");
+    return std.mem.concat(testing.allocator, u8, &.{ pem, r2_pem });
 }
 
-test "long_form_length_anchor_broken" {
+fn expectSkippedAnchor(der_bytes: []const u8) !void {
+    const keychain = try beforeR2(der_bytes);
+    defer testing.allocator.free(keychain);
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try loadStore(&cb, .{ .keychain = keychain });
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(u32, 1), cb.map.count());
+    var buf: [256]u8 = undefined;
+    try testing.expectEqual(@as(?u32, null), cb.find(try subjectOf(r1_pem, &buf)));
+    try testing.expectEqualDeep(flight.Verdict{ .untrusted = error.TlsCertificateNotVerified }, try verifyLeafR1(&cb, host));
+}
+
+test "long_form_length_anchor_skipped" {
     const d = try withLongFormLength(r1_pem);
     defer testing.allocator.free(d);
-    const pem = try pemOf(d);
-    defer testing.allocator.free(pem);
-    try expectBroken(.{ .keychain = pem }, "keychain-anchors.pem", "certificate block 1 is not a certificate");
+    try expectSkippedAnchor(d);
+}
+
+test "outer_sigalg_mismatch_anchor_skipped" {
+    const d = try withOuterSigalgParams(r1_pem);
+    defer testing.allocator.free(d);
+    try expectSkippedAnchor(d);
+}
+
+test "long_form_length_denied_anchor_denied" {
+    const d = try withLongFormLength(r1_pem);
+    defer testing.allocator.free(d);
+    const keychain = try beforeR2(d);
+    defer testing.allocator.free(keychain);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(d, &digest, .{});
+    const deny = "sha256 ".* ++ std.fmt.bytesToHex(digest, .lower);
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try loadStore(&cb, .{ .keychain = keychain, .deny = &deny });
+    try testing.expectEqual(Bundle.Trust.compiled, cb.trust);
+    try testing.expectEqual(@as(usize, 1), cb.denied_anchors.items.len);
+    try testing.expectEqual(flight.Verdict.denied, try verifyLeafR1(&cb, host));
 }
 
 test "denied_in_second_certificate_message" {

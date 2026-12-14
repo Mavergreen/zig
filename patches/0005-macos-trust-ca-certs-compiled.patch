@@ -100,7 +100,7 @@
 +pub const SystemTrust = @import("Bundle/mavergreen_trust.zig").SystemTrust;
 +pub const loadSystemTrust = @import("Bundle/mavergreen_trust.zig").loadSystemTrust;
 +pub const mavergreen_trust_root = @import("Bundle/mavergreen_trust.zig").mavergreen_trust_root;
-+pub const isWellFormedCertificate = @import("Bundle/mavergreen_trust.zig").isWellFormedCertificate;
++pub const isStrictCertificate = @import("Bundle/mavergreen_trust.zig").isStrictCertificate;
 +
  /// The returned bytes become invalid after calling any of the rescan functions
  /// or add functions.
@@ -232,7 +232,7 @@
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,347 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -470,8 +470,13 @@
 +            continue;
 +        }
 +
-+        // A certificate Zig cannot use (an unsupported algorithm, an unknown OID) or one that has
-+        // expired is part of a sound store all the same: leave it out and keep the rest.
++        // A certificate Zig cannot use (an unsupported algorithm, an unknown OID, an outer layer
++        // that is not strict DER, as the wire would refuse) or one that has expired is part of a
++        // sound store all the same: leave it out and keep the rest.
++        if (!isStrictCertificate(cert_der)) {
++            cb.bytes.items.len = decoded_start;
++            continue;
++        }
 +        const usable = parsed catch {
 +            cb.bytes.items.len = decoded_start;
 +            continue;
@@ -491,53 +496,72 @@
 +    return std.fmt.bufPrint(buf, "certificate block {d} {s}", .{ block, what }) catch "certificate block";
 +}
 +
-+/// `der_bytes` is exactly one strictly encoded certificate: a DER SEQUENCE holding a SEQUENCE
-+/// (tbsCertificate), a SEQUENCE (signatureAlgorithm) and a BIT STRING (signature) that fill it
-+/// exactly, each with the shortest length header, and a signatureAlgorithm that is byte for byte the
-+/// tbsCertificate's `signature` field (RFC 5280 4.1.1.2). None of those bytes is signed by the issuer,
-+/// so only a certificate that is strict on them has one encoding, and one digest to deny.
++/// `der_bytes` is exactly one DER SEQUENCE holding a SEQUENCE (tbsCertificate), a SEQUENCE
++/// (signatureAlgorithm) and a BIT STRING (signature), each lying within its parent and together
++/// filling it.
 +pub fn isWellFormedCertificate(der_bytes: []const u8) bool {
-+    if (der_bytes.len > std.math.maxInt(u32)) return false;
-+    const limit: u32 = @intCast(der_bytes.len);
-+    const certificate = element(der_bytes, 0, limit, .sequence) orelse return false;
-+    if (certificate.slice.end != limit) return false;
-+    const tbs = element(der_bytes, certificate.slice.start, limit, .sequence) orelse return false;
-+    const algorithm = element(der_bytes, tbs.slice.end, limit, .sequence) orelse return false;
-+    const signature = element(der_bytes, algorithm.slice.end, limit, .bitstring) orelse return false;
-+    if (signature.slice.end != limit) return false;
++    return outerLayer(der_bytes, .lenient) != null;
++}
 +
++/// `der_bytes` is a well-formed certificate whose outer layer has one encoding: every length header
++/// there is the shortest, and the signatureAlgorithm is byte for byte the tbsCertificate's
++/// `signature` field (RFC 5280 4.1.1.2). None of those bytes is signed by the issuer, so only a
++/// strict certificate has one digest to deny.
++pub fn isStrictCertificate(der_bytes: []const u8) bool {
++    const outer = outerLayer(der_bytes, .strict) orelse return false;
 +    // In tbsCertificate: an optional [0] version, the serialNumber, then the signature field.
-+    var index = tbs.slice.start;
-+    if (index < tbs.slice.end and der_bytes[index] == 0xa0)
-+        index = (header(der_bytes, index, tbs.slice.end) orelse return false).slice.end;
-+    index = (header(der_bytes, index, tbs.slice.end) orelse return false).slice.end;
-+    const inner = element(der_bytes, index, tbs.slice.end, .sequence) orelse return false;
-+    return mem.eql(u8, der_bytes[index..inner.slice.end], der_bytes[tbs.slice.end..algorithm.slice.end]);
++    const tbs_end = outer.tbs.slice.end;
++    var index = outer.tbs.slice.start;
++    if (index < tbs_end and der_bytes[index] == 0xa0)
++        index = (header(der_bytes, index, tbs_end, .strict) orelse return false).slice.end;
++    index = (header(der_bytes, index, tbs_end, .strict) orelse return false).slice.end;
++    const inner = element(der_bytes, index, tbs_end, .sequence, .strict) orelse return false;
++    return mem.eql(u8, der_bytes[index..inner.slice.end], der_bytes[tbs_end..outer.algorithm.slice.end]);
++}
++
++const Length = enum {
++    /// Any length form `der.Element.parse` reads.
++    lenient,
++    /// Only the shortest length form, as DER requires.
++    strict,
++};
++
++const OuterLayer = struct { tbs: der.Element, algorithm: der.Element };
++
++fn outerLayer(der_bytes: []const u8, length: Length) ?OuterLayer {
++    if (der_bytes.len > std.math.maxInt(u32)) return null;
++    const limit: u32 = @intCast(der_bytes.len);
++    const certificate = element(der_bytes, 0, limit, .sequence, length) orelse return null;
++    if (certificate.slice.end != limit) return null;
++    const tbs = element(der_bytes, certificate.slice.start, limit, .sequence, length) orelse return null;
++    const algorithm = element(der_bytes, tbs.slice.end, limit, .sequence, length) orelse return null;
++    const signature = element(der_bytes, algorithm.slice.end, limit, .bitstring, length) orelse return null;
++    if (signature.slice.end != limit) return null;
++    return .{ .tbs = tbs, .algorithm = algorithm };
 +}
 +
 +/// The universal-class element of type `tag` at `index`, as `header` finds it.
-+fn element(bytes: []const u8, index: u32, limit: u32, tag: der.Tag) ?der.Element {
-+    const e = header(bytes, index, limit) orelse return null;
++fn element(bytes: []const u8, index: u32, limit: u32, tag: der.Tag, length: Length) ?der.Element {
++    const e = header(bytes, index, limit, length) orelse return null;
 +    const constructed: der.PC = if (tag == .sequence) .constructed else .primitive;
 +    if (e.identifier.class != .universal or e.identifier.tag != tag or e.identifier.pc != constructed) return null;
 +    return e;
 +}
 +
-+/// The element at `index`, when its length header is the shortest one for its contents and its
-+/// header and contents end by `limit`.
-+fn header(bytes: []const u8, index: u32, limit: u32) ?der.Element {
++/// The element at `index`, when its header and contents end by `limit`, and, for `.strict`, its
++/// length header is the shortest one for its contents.
++fn header(bytes: []const u8, index: u32, limit: u32, length: Length) ?der.Element {
 +    if (limit < index or limit - index < 2) return null;
 +    const size_byte = bytes[index + 1];
 +    var header_len: u64 = 2;
 +    var contents_len: u64 = size_byte;
 +    if (size_byte >> 7 != 0) {
 +        const len_size = size_byte & 0x7f;
-+        if (len_size == 0 or len_size > @sizeOf(u32) or limit - index - 2 < len_size) return null;
-+        if (bytes[index + 2] == 0) return null;
++        if (len_size > @sizeOf(u32) or limit - index - 2 < len_size) return null;
 +        header_len += len_size;
 +        contents_len = 0;
 +        for (bytes[index + 2 ..][0..len_size]) |b| contents_len = (contents_len << 8) | b;
-+        if (contents_len < 0x80) return null;
++        if (length == .strict and (len_size == 0 or bytes[index + 2] == 0 or contents_len < 0x80)) return null;
 +    }
 +    if (index + header_len + contents_len > limit) return null;
 +    return der.Element.parse(bytes, index) catch null;

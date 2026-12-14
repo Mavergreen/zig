@@ -115,7 +115,7 @@
 +        const certd = try certs.sub(cert_size);
 +        const der_bytes = certd.rest();
 +        if (store.isDenied(der_bytes)) return error.CertificateDenied;
-+        strict = strict and Certificate.Bundle.isWellFormedCertificate(der_bytes);
++        strict = strict and Certificate.Bundle.isStrictCertificate(der_bytes);
 +        if (tls_version == .tls_1_3) {
 +            try certs.ensure(2);
 +            _ = try certs.sub(certs.decode(u16));
