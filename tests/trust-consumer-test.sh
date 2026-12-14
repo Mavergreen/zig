@@ -10,7 +10,8 @@
 #          checkout's tests/trust-cases; its Darwin-only rows print "not run".
 #          Each consumer/*/ row loads a copy of its outputs/ ($STORE, mode 000 for unreadable=outputs,
 #          which is not run as root) and verifies chain.pem for trust-case.test: every row gives its
-#          verdict and its expect-stderr, and at least 17 run. Then its own rows:
+#          verdict and its expect-stderr, and at least 17 run. Then its own rows. Every row and check
+#          runs: each that fails prints its FAIL line, and the test exits 1 at the end.
 #            - the pin check, on .self_signed: 041's leaf is denied; r1 itself is accepted, and denied
 #              by 043's store; 050's broken store refuses it, with one line naming $STORE/format;
 #            - a missing, unparseable or directory anchor file is a broken store, naming the file; a
@@ -28,6 +29,8 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL trust-consumer-test: $1"; exit 1; }
+failed=0
+bad() { echo "FAIL trust-consumer-test: $1"; failed=$((failed + 1)); }
 skip() { echo "SKIP trust-consumer-test: $1"; exit 77; }
 [ -n "${ZIG:-}" ] || skip "ZIG names no zig"
 TC="${1:-/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases}"
@@ -56,20 +59,22 @@ store() { # OUTPUTS: a fresh copy of OUTPUTS; sets STORE
 }
 run() { # ARGS...: the probe's verdict in $GOT, its stderr in $W/err; exit 0 for accept or info, 1 for refuse
   rc=0; GOT="$("$W/probe" "$@" 2> "$W/err")" || rc=$?
+  probe_failed=""
   case "$rc:$GOT" in
     0:accept | 0:absent | "0:compiled "* | "0:tbs-sha256 "* | "1:refuse "*) ;;
-    *) fail "the probe failed ($*): exit $rc, '$GOT': $(cat "$W/err")" ;;
+    *) probe_failed="the probe failed ($*): exit $rc, '$GOT': $(cat "$W/err")" ;;
   esac
 }
-want() { # LABEL VERDICT STDERR(empty|contains:TEXT): VERDICT is the first two words of $GOT
+want() { # LABEL VERDICT STDERR(empty|contains:TEXT): VERDICT is the first two words of $GOT; a mismatch is bad
+  [ -z "$probe_failed" ] || { bad "$1: $probe_failed"; return 0; }
   got="$(echo "$GOT" | cut -d' ' -f1-2)"
-  [ "$got" = "$2" ] || fail "$1: '$GOT', not '$2' (stderr: $(cat "$W/err"))"
+  [ "$got" = "$2" ] || { bad "$1: '$GOT', not '$2' (stderr: $(cat "$W/err"))"; return 0; }
   case "$3" in
-    empty) [ ! -s "$W/err" ] || fail "$1: expected no stderr, got: $(cat "$W/err")" ;;
+    empty) [ ! -s "$W/err" ] || { bad "$1: expected no stderr, got: $(cat "$W/err")"; return 0; } ;;
     contains:*)
-      [ "$(wc -l < "$W/err" | tr -d ' ')" = 1 ] || fail "$1: expected one stderr line, got: $(cat "$W/err")"
-      grep -qF "${3#contains:}" "$W/err" || fail "$1: stderr does not contain '${3#contains:}': $(cat "$W/err")" ;;
-    *) fail "$1: unknown expect-stderr '$3'" ;;
+      [ "$(wc -l < "$W/err" | tr -d ' ')" = 1 ] || { bad "$1: expected one stderr line, got: $(cat "$W/err")"; return 0; }
+      grep -qF "${3#contains:}" "$W/err" || { bad "$1: stderr does not contain '${3#contains:}': $(cat "$W/err")"; return 0; } ;;
+    *) bad "$1: unknown expect-stderr '$3'"; return 0 ;;
   esac
   echo "ok: $1"
 }
@@ -90,7 +95,7 @@ for d in "$TC"/consumer/*/; do
   want "$name" "$exp" "$(echo "$es" | sed "s|\\\$STORE|$STORE|")"
   ran=$((ran + 1))
 done
-[ "$ran" -ge 17 ] || fail "only $ran consumer cases ran${skipped:+ (${skipped# }: needs a non-root user)}"
+[ "$ran" -ge 17 ] || bad "only $ran consumer cases ran${skipped:+ (${skipped# }: needs a non-root user)}"
 
 K="$TC/consumer"
 C001="$K/001-bundle-root-accepts"
@@ -124,6 +129,7 @@ run store "$W/none/store" "$C001/chain.pem"
 want "a store directory that cannot be opened is a broken store" "refuse store-broken" "contains:$W/none/store/format"
 
 run tbs-sha256 "$K/041-denied-leaf/chain.pem"
+[ -z "$probe_failed" ] || bad "the tbs-sha256 line of 041's leaf: $probe_failed"
 tbs_line="$GOT"
 store "$C001/outputs"; echo 'mavergreen-trust 2' > "$STORE/format"; echo "$tbs_line" > "$STORE/deny"
 run store "$STORE" "$K/041-denied-leaf/chain.pem"
@@ -160,16 +166,23 @@ if [ "$(uname -s)" != Darwin ]; then
   echo "not run (Darwin only): .self_signed accepts r1 under the installed store"
 else
   I=/usr/local/mavergreen/ca-certs/var/trust
-  [ -e "$I" ] || fail "no installed ca-certs at $I (missing, or a dangling symlink): the zig pkgs require ca-certs"
-  run installed
-  set -- $GOT
-  [ "$1" = compiled ] && [ "$2" -ge 100 ] || fail "the installed store: '$GOT', not compiled with at least 100 anchors (stderr: $(cat "$W/err"))"
-  [ ! -s "$W/err" ] || fail "the installed store: expected no stderr, got: $(cat "$W/err")"
-  echo "ok: the installed store is compiled, with $2 anchors"
+  if [ ! -e "$I" ]; then
+    bad "no installed ca-certs at $I (missing, or a dangling symlink): the zig pkgs require ca-certs"
+  else
+    run installed
+    set -- $GOT
+    if [ -n "$probe_failed" ]; then bad "the installed store: $probe_failed"
+    elif [ "${1:-}" != compiled ] || ! { [ -n "${2:-}" ] && [ -z "$(echo "$2" | tr -d 0-9)" ] && [ "$2" -ge 100 ]; }; then
+      bad "the installed store: '$GOT', not compiled with at least 100 anchors (stderr: $(cat "$W/err"))"
+    elif [ -s "$W/err" ]; then bad "the installed store: expected no stderr, got: $(cat "$W/err")"
+    else echo "ok: the installed store is compiled, with $2 anchors"
+    fi
+  fi
   run process-self-signed "$TC/certs/r1.pem"
   want ".self_signed accepts r1 under the installed store" accept empty
   run rescan-at "$W/none/var/trust" "$C001/chain.pem"
   want "rescanning with no var/trust trusts the keychains, saying so once" "refuse untrusted" "contains:ca-certs is not installed"
 fi
 
+[ "$failed" -eq 0 ] || fail "$failed checks failed (each FAIL line above)"
 echo "trust-consumer-test: ok ($ran table cases)"
