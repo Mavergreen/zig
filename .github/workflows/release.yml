@@ -290,13 +290,11 @@ jobs:
           set -eu
           cp -R "$SHIPYARD_SCRIPTS" .shipyard-scripts
           printf '%s\n' "$ZIG_FULL_VERSION" > VERSION
-          lb="$(tr -d '[:space:]' < components/longboat/version)"
-          sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" longboat "$lb" "longboat-$lb.pkg" deps
-          cl="$(tr -d '[:space:]' < components/clang/version)"
-          sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" clang-22 "$cl" "mavericks-clang-22-native-$cl.pkg" deps
-          ca="$(tr -d '[:space:]' < components/ca-certs/version)"
-          sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" ca-certs "$ca" "ca-certs-$ca.pkg" deps
-          ls dist deps
+          pin() { tr -d '[:space:]' < "components/$1/version"; }
+          sh "$SHIPYARD_SCRIPTS/install-products.sh" --fetch-to deps "longboat@$(pin longboat)" "clang22@$(pin clang)"
+          # spec: tests/smoke-native.sh ZIG_SMOKE_CA_CERTS -- the smoke runs without ca-certs, then with it
+          sh "$SHIPYARD_SCRIPTS/install-products.sh" --fetch-to deps-ca "ca-certs@$(pin ca-certs)"
+          ls dist deps deps-ca
       - name: Install zig on Mac OS X 10.9, smoke it, and build and run every compat-matrix program there
         uses: Mavergreen/mavericks-vm@v1
         env:
@@ -310,14 +308,12 @@ jobs:
           run: |
             sw_vers
             sudo -n true || { echo "the guest's user cannot sudo without a password, and installer needs root"; exit 1; }
-            for p in deps/longboat-*.pkg; do sudo installer -pkg "$p" -target / || exit 1; done
-            sudo /usr/local/mavergreen/longboat/bin/longboat sdk install 10.9 || exit 1
-            sudo installer -pkg "deps/mavericks-clang-22-native-$(tr -d '[:space:]' < components/clang/version).pkg" -target / || exit 1
+            sh deps/install.sh || exit 1
             sudo installer -pkg "dist/zig-$ZIG_FULL_VERSION.pkg" -target / || exit 1
             export SHIPYARD_SCRIPTS="$PWD/.shipyard-scripts"
             s=0; ZIG_SMOKE_CA_CERTS=absent SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" || s=$?
             [ "$s" -eq 0 ] || { echo "tests/smoke-native.sh exited $s (77, a skip, is a failure here)"; exit 1; }
-            sudo installer -pkg "deps/ca-certs-$(tr -d '[:space:]' < components/ca-certs/version).pkg" -target / || exit 1
+            sh deps-ca/install.sh || exit 1
             s=0; ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" manifest_version fetch_project || s=$?
             [ "$s" -eq 0 ] || { echo "tests/smoke-native.sh with ca-certs exited $s (77, a skip, is a failure here)"; exit 1; }
             rm -rf compat-matrix && sh tests/compat-matrix.sh /usr/local/mavergreen/zig/bin/zig compat-matrix || exit 1
