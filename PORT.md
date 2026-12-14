@@ -293,7 +293,7 @@ set (SHA-256 and SHA-1 of whole certificates, and SHA-256 of tbsCertificates) an
   denied (the shared table's row 043 sends only the leaf). The side list never establishes trust.
 - **States.** `.compiled` (loaded), `.broken` (no anchors, no deny, `error.TrustStoreBroken`, one stderr
   line `zig: <path>: <reason>; trusting nothing`, written with one write to `Io.File.stderr()`, never
-  `std.log`), `.upstream` (no `var/trust`: one stderr line `zig: ca-certs is not installed (no
+  `std.log`), `.upstream` (no `var/trust`: one stderr line, at most once per process, `zig: ca-certs is not installed (no
   <trust_root>); trusting as upstream Zig does`, then upstream's keychain scan with 0006).
   An unreadable `var/trust`, parent, `uid/<uid>` or build directory is broken, never absent, and never
   falls back to the keychains.
@@ -301,7 +301,8 @@ set (SHA-256 and SHA-1 of whole certificates, and SHA-256 of tbsCertificates) an
   called by the test programs. They are plain std functions, not a relocation: nothing finds a store
   beside the zig tree, so no ownership or writability check is needed. No environment variable is a trust
   seam, and `SSL_CERT_FILE` and `SSL_CERT_DIR` stay unread on macOS, as upstream. `rescanMacAt(root)`
-  and `loadProcessTrust` are the same path-taking forms the tests drive.
+  is the path-taking form of the macOS rescan that the tests drive; `loadProcessTrust` is the
+  per-handshake loader the TLS client uses.
 - It applies on every macOS host and target, not only 10.9: it is a runtime trust policy, not a 10.9
   target behaviour, so `src/mavergreen.zig`'s `isMavericksTarget` does not gate it.
 
@@ -448,7 +449,8 @@ longer needs the 11.3 SDK as its libc.
 - **Anchor check.** The anchor the chain reaches is hashed too (`Bundle.verifyAnchor`), so a chain that
   reaches a denied root is denied even though `chain.pem` never carries the root.
 - **Strict DER.** In a `.compiled` store the pre-pass also refuses a certificate that is not strictly
-  encoded, since a denied certificate re-encoded would hash differently yet verify the same. An
+  encoded (`TlsCertificateNotVerified`), since a denied certificate re-encoded would hash differently yet
+  verify the same. An
   `.upstream` store behaves exactly as upstream.
 - **`.self_signed`.** That union field carries no allocator or `Io`, so the per-handshake process-trust
   load uses `std.heap.page_allocator` and `std.Io.Threaded.global_single_threaded`. Putting a payload on
