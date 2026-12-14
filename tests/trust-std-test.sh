@@ -5,7 +5,8 @@
 #          flight in trust_flight.zig with the case certificates in trust-certs/ and trust-extra/. ZIG_LIB_DIR,
 #          when set, is passed as --zig-lib-dir (a patched std on a host with no Mavergreen zig). Copies the
 #          host's OS CA bundle beside the test as os-bundle.pem when one exists. Every test in TESTS must
-#          pass; offmac_* tests may skip on Darwin and nowhere else. SKIP (77) when ZIG is unset.
+#          pass; offmac_* tests may skip on Darwin and nowhere else, and os_bundle_loads wherever there is no
+#          OS bundle. SKIP (77) when ZIG is unset.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 [ -n "${ZIG:-}" ] || { echo "SKIP trust-std-test: ZIG names no zig"; exit 77; }
@@ -17,7 +18,14 @@ for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /et
   if [ -f "$b" ]; then cp "$b" "$T/os-bundle.pem"; break; fi
 done
 
-TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_untrusted"
+TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_untrusted
+  format_exact_line deny_lines_accepted deny_lines_malformed anchors_union_and_text_between
+  empty_anchor_files_no_anchors missing_keychain_anchors_broken missing_bundle_anchors_broken
+  anchor_file_is_directory_broken garbled_der_broken truncated_der_broken missing_end_marker_broken
+  bad_base64_broken trailing_bytes_after_cert_broken denied_anchor_dropped_at_load
+  denied_anchor_cannot_shadow denied_anchor_reached_past_shadow ed448_anchor_skipped_store_works
+  expired_anchor_skipped_not_broken unusable_but_well_formed_skipped os_bundle_loads
+  broken_load_is_empty_and_refuses reload_clears_previous empty_is_unset"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"
@@ -32,6 +40,7 @@ for t in $TESTS; do
   case "$s:$t:$(uname -s)" in
     OK:*) echo "ok $t" ;;
     SKIP:offmac_*:Darwin) echo "skip $t (Darwin)" ;;
+    SKIP:os_bundle_loads:*) echo "skip $t (no OS CA bundle)" ;;
     *) fail "$t must pass (got '${s:-not run}')" ;;
   esac
 done

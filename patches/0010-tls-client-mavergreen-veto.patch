@@ -1,0 +1,13 @@
+--- a/lib/std/crypto/tls/Client.zig
++++ b/lib/std/crypto/tls/Client.zig
+@@ -164,6 +164,10 @@
+     CertificateSignatureInvalidLength,
+     CertificateSignatureNamedCurveUnsupported,
+     CertificateSignatureUnsupportedBitCount,
++    /// The server sent, or the chain reached, a certificate the trust store denies.
++    CertificateDenied,
++    /// The trust store could not be read, so nothing is trusted.
++    TrustStoreBroken,
+     TlsCertificateNotVerified,
+     TlsBadSignatureScheme,
+     TlsBadRsaSignatureBitCount,

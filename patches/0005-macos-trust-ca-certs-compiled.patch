@@ -1,0 +1,416 @@
+--- a/lib/std/crypto/Certificate/Bundle.zig
++++ b/lib/std/crypto/Certificate/Bundle.zig
+@@ -22,15 +22,55 @@
+ /// The key is the contents slice of the subject.
+ map: std.HashMapUnmanaged(der.Element.Slice, u32, MapContext, std.hash_map.default_max_load_percentage),
+ bytes: std.ArrayList(u8),
++/// SHA-256 digests of certificates that must never be trusted.
++deny_sha256: std.AutoHashMapUnmanaged([32]u8, void) = .empty,
++/// SHA-1 digests of certificates that must never be trusted.
++deny_sha1: std.AutoHashMapUnmanaged([20]u8, void) = .empty,
++/// Where the anchors came from, and whether they may be trusted at all.
++trust: Trust = .unset,
++/// Offsets into `bytes` of the anchors the deny list dropped. Never used to establish trust:
++/// only to report a chain that reaches one as denied rather than untrusted.
++denied_anchors: std.ArrayList(u32) = .empty,
++
++pub const Trust = enum {
++    /// Not loaded from a trust store: no deny list, no veto.
++    unset,
++    /// Loaded from ca-certs' compiled store.
++    compiled,
++    /// The compiled store could not be read: trust nothing.
++    broken,
++    /// ca-certs is not installed: the operating system's anchors, as upstream Zig reads them.
++    upstream,
++};
+ 
+-pub const empty: Bundle = .{ .map = .empty, .bytes = .empty };
++pub const empty: Bundle = .{
++    .map = .empty,
++    .bytes = .empty,
++    .deny_sha256 = .empty,
++    .deny_sha1 = .empty,
++    .trust = .unset,
++    .denied_anchors = .empty,
++};
+ 
+ pub const VerifyError = Certificate.Parsed.VerifyError || error{
+     CertificateIssuerNotFound,
++    CertificateDenied,
++    TrustStoreBroken,
+ };
+ 
+ pub fn verify(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) VerifyError!void {
+-    const bytes_index = cb.find(subject.issuer()) orelse return error.CertificateIssuerNotFound;
++    _ = try cb.verifyAnchor(subject, now_sec);
++}
++
++/// Verifies `subject` against the anchor in `cb` that issued it, and returns that anchor's DER.
++/// A broken store refuses everything; an anchor on the deny list, or one the deny list dropped
++/// at load, is `error.CertificateDenied`.
++pub fn verifyAnchor(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) VerifyError![]const u8 {
++    if (cb.trust == .broken) return error.TrustStoreBroken;
++    const bytes_index = cb.find(subject.issuer()) orelse
++        return if (cb.deniedIssuerOf(subject, now_sec)) error.CertificateDenied else error.CertificateIssuerNotFound;
++    const anchor = cb.bytes.items[bytes_index..(der.Element.parse(cb.bytes.items, bytes_index) catch unreachable).slice.end];
++    if (cb.isDenied(anchor)) return error.CertificateDenied;
+     const issuer_cert: Certificate = .{
+         .buffer = cb.bytes.items,
+         .index = bytes_index,
+@@ -38,9 +78,41 @@
+     // Every certificate in the bundle is pre-parsed before adding it, ensuring
+     // that parsing will succeed here.
+     const issuer = issuer_cert.parse() catch unreachable;
+-    try subject.verify(issuer, now_sec);
++    subject.verify(issuer, now_sec) catch |err|
++        return if (cb.deniedIssuerOf(subject, now_sec)) error.CertificateDenied else err;
++    return anchor;
++}
++
++/// Whether the SHA-256 or SHA-1 digest of `der_bytes` is on the deny list.
++pub fn isDenied(cb: *const Bundle, der_bytes: []const u8) bool {
++    if (cb.deny_sha256.count() != 0) {
++        var digest: [32]u8 = undefined;
++        crypto.hash.sha2.Sha256.hash(der_bytes, &digest, .{});
++        if (cb.deny_sha256.contains(digest)) return true;
++    }
++    if (cb.deny_sha1.count() != 0) {
++        var digest: [20]u8 = undefined;
++        crypto.hash.Sha1.hash(der_bytes, &digest, .{});
++        if (cb.deny_sha1.contains(digest)) return true;
++    }
++    return false;
++}
++
++/// Whether one of the anchors the deny list dropped at load issued `subject`.
++fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) bool {
++    for (cb.denied_anchors.items) |index| {
++        const anchor = (Certificate{ .buffer = cb.bytes.items, .index = index }).parse() catch continue;
++        if (!mem.eql(u8, anchor.subject(), subject.issuer())) continue;
++        subject.verify(anchor, now_sec) catch continue;
++        return true;
++    }
++    return false;
+ }
+ 
++pub const LoadTrustError = @import("Bundle/mavergreen_trust.zig").LoadTrustError;
++pub const loadCompiledTrust = @import("Bundle/mavergreen_trust.zig").loadCompiledTrust;
++pub const mavergreen_trust_root = @import("Bundle/mavergreen_trust.zig").mavergreen_trust_root;
++
+ /// The returned bytes become invalid after calling any of the rescan functions
+ /// or add functions.
+ pub fn find(cb: Bundle, subject_name: []const u8) ?u32 {
+@@ -63,6 +135,9 @@
+ pub fn deinit(cb: *Bundle, gpa: Allocator) void {
+     cb.map.deinit(gpa);
+     cb.bytes.deinit(gpa);
++    cb.deny_sha256.deinit(gpa);
++    cb.deny_sha1.deinit(gpa);
++    cb.denied_anchors.deinit(gpa);
+     cb.* = undefined;
+ }
+ 
+@@ -89,6 +164,7 @@
+ }
+ 
+ const rescanMac = @import("Bundle/macos.zig").rescanMac;
++pub const addMavergreenBundle = @import("Bundle/macos.zig").addMavergreenBundle;
+ const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
+ 
+ const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
+--- a/lib/std/crypto/Certificate/Bundle/macos.zig
++++ b/lib/std/crypto/Certificate/Bundle/macos.zig
+@@ -31,9 +31,44 @@
+         };
+     }
+ 
++    addMavergreenBundle(cb, gpa, io, now, mavergreen_bundle_path);
++
+     cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
+ }
+ 
++/// Mavergreen's ca-certs bundle. Optional: when it is installed, its roots join the keychain's.
++pub const mavergreen_bundle_path = "/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt";
++
++/// Adds the PEM bundle at `path` to `cb`, all of it or none of it. An absent bundle adds nothing;
++/// one that cannot be read or parsed is skipped with one warning, leaving `cb` as it was.
++pub fn addMavergreenBundle(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, path: []const u8) void {
++    addPemBundle(cb, gpa, io, now, path) catch |err| switch (err) {
++        error.FileNotFound => {},
++        else => std.log.warn("skipping the ca-certs bundle {s}: {s}", .{ path, @errorName(err) }),
++    };
++}
++
++fn addPemBundle(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, path: []const u8) !void {
++    var file = try Io.Dir.cwd().openFile(io, path, .{});
++    defer file.close(io);
++    var file_reader = file.reader(io, &.{});
++
++    var extra: Bundle = .empty;
++    defer extra.deinit(gpa);
++    try extra.addCertsFromFile(gpa, &file_reader, now.toSeconds());
++    if (extra.map.count() == 0) return error.NoCertificates;
++
++    try cb.bytes.ensureUnusedCapacity(gpa, extra.bytes.items.len);
++    try cb.map.ensureUnusedCapacityContext(gpa, extra.map.count(), .{ .cb = cb });
++    var it = extra.map.valueIterator();
++    while (it.next()) |start| {
++        const cert = std.crypto.Certificate.der.Element.parse(extra.bytes.items, start.*) catch unreachable;
++        const cert_start: u32 = @intCast(cb.bytes.items.len);
++        cb.bytes.appendSliceAssumeCapacity(extra.bytes.items[start.*..cert.slice.end]);
++        cb.parseCert(gpa, cert_start, now.toSeconds()) catch unreachable;
++    }
++}
++
+ fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
+     const db_header = try reader.takeStruct(ApplDbHeader, .big);
+     assert(mem.eql(u8, &db_header.signature, "kych"));
+--- /dev/null
++++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
+@@ -0,0 +1,245 @@
++//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
++//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
++//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
++const std = @import("../../../std.zig");
++const Io = std.Io;
++const mem = std.mem;
++const Allocator = std.mem.Allocator;
++const Certificate = std.crypto.Certificate;
++const der = Certificate.der;
++const Bundle = @import("../Bundle.zig");
++
++pub const LoadTrustError = Allocator.Error || error{TrustStoreBroken};
++
++/// Where ca-certs installs its compiled builds: `uid/<uid>/current` and `system/current`.
++pub const mavergreen_trust_root = "/usr/local/mavergreen/ca-certs/var/trust";
++
++const format_line = "mavergreen-trust 1";
++const anchor_files = [_][]const u8{ "keychain-anchors.pem", "bundle-anchors.pem" };
++const max_file_bytes = 64 * 1024 * 1024;
++const base64 = std.base64.standard.decoderWithIgnore(" \t\r\n");
++
++/// Replaces the contents of `cb` with the compiled store at `dir_path` (relative to the current
++/// directory, or absolute). On success `cb.trust == .compiled`. On failure `cb` holds no anchors and
++/// no deny, `cb.trust == .broken`, and one line naming the failing file has been written to stderr.
++pub fn loadCompiledTrust(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, dir_path: []const u8) LoadTrustError!void {
++    clear(cb);
++    var dir = Io.Dir.cwd().openDir(io, dir_path, .{}) catch |err| {
++        cb.trust = .broken;
++        var buf: [64]u8 = undefined;
++        reportBroken(io, &.{ dir_path, "/format" }, openReason(err, &buf));
++        return error.TrustStoreBroken;
++    };
++    defer dir.close(io);
++    return loadFromDir(cb, gpa, io, now, dir, dir_path);
++}
++
++fn openReason(err: anyerror, buf: []u8) []const u8 {
++    return switch (err) {
++        error.FileNotFound => "missing",
++        else => std.fmt.bufPrint(buf, "unreadable ({s})", .{@errorName(err)}) catch "unreadable",
++    };
++}
++
++/// As `loadCompiledTrust`, with the store already open as `dir`; `dir_path` names it in messages.
++fn loadFromDir(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, dir: Io.Dir, dir_path: []const u8) LoadTrustError!void {
++    clear(cb);
++    loadFiles(cb, gpa, io, now.toSeconds(), dir, dir_path) catch |err| {
++        clear(cb);
++        cb.trust = .broken;
++        return err;
++    };
++    cb.trust = .compiled;
++}
++
++fn clear(cb: *Bundle) void {
++    cb.bytes.clearRetainingCapacity();
++    cb.map.clearRetainingCapacity();
++    cb.deny_sha256.clearRetainingCapacity();
++    cb.deny_sha1.clearRetainingCapacity();
++    cb.denied_anchors.clearRetainingCapacity();
++    cb.trust = .unset;
++}
++
++fn loadFiles(cb: *Bundle, gpa: Allocator, io: Io, now_sec: i64, dir: Io.Dir, dir_path: []const u8) LoadTrustError!void {
++    {
++        const format = try readFile(gpa, io, dir, dir_path, "format");
++        defer gpa.free(format);
++        if (!formatOk(format)) {
++            reportBroken(io, &.{ dir_path, "/format" }, "unknown format");
++            return error.TrustStoreBroken;
++        }
++    }
++    {
++        const deny = try readFile(gpa, io, dir, dir_path, "deny");
++        defer gpa.free(deny);
++        try parseDeny(cb, gpa, io, deny, dir_path);
++    }
++    for (anchor_files) |name| {
++        const pem = try readFile(gpa, io, dir, dir_path, name);
++        defer gpa.free(pem);
++        try addAnchors(cb, gpa, io, now_sec, pem, dir_path, name);
++    }
++    cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
++}
++
++fn readFile(gpa: Allocator, io: Io, dir: Io.Dir, dir_path: []const u8, name: []const u8) LoadTrustError![]u8 {
++    return dir.readFileAlloc(io, name, gpa, .limited(max_file_bytes)) catch |err| switch (err) {
++        error.OutOfMemory => |e| return e,
++        else => {
++            var buf: [64]u8 = undefined;
++            reportBroken(io, &.{ dir_path, "/", name }, openReason(err, &buf));
++            return error.TrustStoreBroken;
++        },
++    };
++}
++
++/// The first line is exactly `mavergreen-trust 1`, ended by `\n` or by the end of the file.
++fn formatOk(text: []const u8) bool {
++    if (!mem.startsWith(u8, text, format_line)) return false;
++    return text.len == format_line.len or text[format_line.len] == '\n';
++}
++
++fn parseDeny(cb: *Bundle, gpa: Allocator, io: Io, text: []const u8, dir_path: []const u8) LoadTrustError!void {
++    var lines = mem.splitScalar(u8, text, '\n');
++    var line_number: usize = 0;
++    while (lines.next()) |line| {
++        line_number += 1;
++        if (line.len == 0 or line[0] == '#') continue;
++        if (hexAfter(line, "sha256 ", 32)) |digest| {
++            try cb.deny_sha256.put(gpa, digest, {});
++        } else if (hexAfter(line, "sha1 ", 20)) |digest| {
++            try cb.deny_sha1.put(gpa, digest, {});
++        } else {
++            var buf: [64]u8 = undefined;
++            const reason = std.fmt.bufPrint(&buf, "malformed line {d}", .{line_number}) catch "malformed line";
++            reportBroken(io, &.{ dir_path, "/deny" }, reason);
++            return error.TrustStoreBroken;
++        }
++    }
++}
++
++/// The digest when `line` is exactly `prefix` followed by `2 * n` lowercase hex digits.
++fn hexAfter(line: []const u8, comptime prefix: []const u8, comptime n: usize) ?[n]u8 {
++    if (line.len != prefix.len + 2 * n or !mem.startsWith(u8, line, prefix)) return null;
++    const hex = line[prefix.len..];
++    for (hex) |c| switch (c) {
++        '0'...'9', 'a'...'f' => {},
++        else => return null,
++    };
++    var digest: [n]u8 = undefined;
++    _ = std.fmt.hexToBytes(&digest, hex) catch return null;
++    return digest;
++}
++
++fn addAnchors(
++    cb: *Bundle,
++    gpa: Allocator,
++    io: Io,
++    now_sec: i64,
++    pem: []const u8,
++    dir_path: []const u8,
++    name: []const u8,
++) LoadTrustError!void {
++    const begin_marker = "-----BEGIN CERTIFICATE-----";
++    const end_marker = "-----END CERTIFICATE-----";
++
++    var start_index: usize = 0;
++    var block: usize = 0;
++    while (mem.findPos(u8, pem, start_index, begin_marker)) |begin_marker_start| {
++        block += 1;
++        var buf: [64]u8 = undefined;
++        const cert_start = begin_marker_start + begin_marker.len;
++        const cert_end = mem.findPos(u8, pem, cert_start, end_marker) orelse {
++            reportBroken(io, &.{ dir_path, "/", name }, blockReason(&buf, block, "is not valid PEM"));
++            return error.TrustStoreBroken;
++        };
++        start_index = cert_end + end_marker.len;
++        const encoded_cert = mem.trim(u8, pem[cert_start..cert_end], " \t\r\n");
++
++        try cb.bytes.ensureUnusedCapacity(gpa, base64.calcSizeUpperBound(encoded_cert.len));
++        const decoded_start: u32 = @intCast(cb.bytes.items.len);
++        const decoded_len = base64.decode(cb.bytes.unusedCapacitySlice(), encoded_cert) catch {
++            reportBroken(io, &.{ dir_path, "/", name }, blockReason(&buf, block, "is not valid PEM"));
++            return error.TrustStoreBroken;
++        };
++        if (!isWellFormedCertificate(cb.bytes.unusedCapacitySlice()[0..decoded_len])) {
++            reportBroken(io, &.{ dir_path, "/", name }, blockReason(&buf, block, "is not a certificate"));
++            return error.TrustStoreBroken;
++        }
++        cb.bytes.items.len += decoded_len;
++        const cert_der = cb.bytes.items[decoded_start..];
++
++        // A certificate Zig cannot use (an unsupported algorithm, an unknown OID) or one that has
++        // expired is part of a sound store all the same: leave it out and keep the rest.
++        const parsed = Certificate.parse(.{ .buffer = cb.bytes.items, .index = decoded_start }) catch {
++            cb.bytes.items.len = decoded_start;
++            continue;
++        };
++        if (now_sec > parsed.validity.not_after) {
++            cb.bytes.items.len = decoded_start;
++            continue;
++        }
++        // Before parseCert's subject dedupe, so a denied anchor cannot shadow a good one; kept aside
++        // so that a chain reaching it is reported denied rather than untrusted.
++        if (cb.isDenied(cert_der)) {
++            try cb.denied_anchors.append(gpa, decoded_start);
++            continue;
++        }
++        cb.parseCert(gpa, decoded_start, now_sec) catch |err| switch (err) {
++            error.OutOfMemory => |e| return e,
++            else => unreachable, // parsed above
++        };
++    }
++}
++
++fn blockReason(buf: []u8, block: usize, what: []const u8) []const u8 {
++    return std.fmt.bufPrint(buf, "certificate block {d} {s}", .{ block, what }) catch "certificate block";
++}
++
++/// `der_bytes` is exactly one DER SEQUENCE holding a SEQUENCE (tbsCertificate), a SEQUENCE
++/// (signatureAlgorithm) and a BIT STRING (signature), each lying within its parent.
++fn isWellFormedCertificate(der_bytes: []const u8) bool {
++    if (der_bytes.len > std.math.maxInt(u32)) return false;
++    const limit: u32 = @intCast(der_bytes.len);
++    const certificate = element(der_bytes, 0, limit, .sequence) orelse return false;
++    if (certificate.slice.end != limit) return false;
++    const tbs = element(der_bytes, certificate.slice.start, limit, .sequence) orelse return false;
++    const algorithm = element(der_bytes, tbs.slice.end, limit, .sequence) orelse return false;
++    const signature = element(der_bytes, algorithm.slice.end, limit, .bitstring) orelse return false;
++    return signature.slice.end == limit;
++}
++
++/// The universal-class element of type `tag` at `index`, when its header and contents end by `limit`.
++fn element(bytes: []const u8, index: u32, limit: u32, tag: der.Tag) ?der.Element {
++    if (limit < index or limit - index < 2) return null;
++    const size_byte = bytes[index + 1];
++    var header_len: u64 = 2;
++    var contents_len: u64 = size_byte;
++    if (size_byte >> 7 != 0) {
++        const len_size = size_byte & 0x7f;
++        if (len_size > @sizeOf(u32) or limit - index - 2 < len_size) return null;
++        header_len += len_size;
++        contents_len = 0;
++        for (bytes[index + 2 ..][0..len_size]) |b| contents_len = (contents_len << 8) | b;
++    }
++    if (index + header_len + contents_len > limit) return null;
++    const e = der.Element.parse(bytes, index) catch return null;
++    const constructed: der.PC = if (tag == .sequence) .constructed else .primitive;
++    if (e.identifier.class != .universal or e.identifier.tag != tag or e.identifier.pc != constructed) return null;
++    return e;
++}
++
++/// Writes `zig: <path>: <reason>; trusting nothing` to stderr in one write.
++fn reportBroken(io: Io, path_parts: []const []const u8, reason: []const u8) void {
++    const tail = "; trusting nothing\n";
++    var buf: [8192]u8 = undefined;
++    var w: Io.Writer = .fixed(buf[0 .. buf.len - tail.len]);
++    w.writeAll("zig: ") catch {};
++    for (path_parts) |part| w.writeAll(part) catch {};
++    w.writeAll(": ") catch {};
++    w.writeAll(reason) catch {};
++    const len = w.end;
++    @memcpy(buf[len..][0..tail.len], tail);
++    Io.File.stderr().writeStreamingAll(io, buf[0 .. len + tail.len]) catch {};
++}
