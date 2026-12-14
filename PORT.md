@@ -303,6 +303,12 @@ set (SHA-256 and SHA-1 of whole certificates, and SHA-256 of tbsCertificates) an
   seam, and `SSL_CERT_FILE` and `SSL_CERT_DIR` stay unread on macOS, as upstream. `rescanMacAt(root)`
   is the path-taking form of the macOS rescan that the tests drive; `loadProcessTrust` is the
   per-handshake loader the TLS client uses.
+- **Denied root not sent.** A chain whose issuer is a denied root that the server did not send is denied
+  even when the leaf is otherwise invalid (expired, say): only the signature is checked against the root.
+- **API, on every OS.** `Bundle.RescanError` gains `TrustStoreBroken`, `Bundle.VerifyError` gains
+  `CertificateDenied` and `TrustStoreBroken`, and `Bundle` gains public fields (`deny_sha256`, `deny_sha1`,
+  `deny_tbs_sha256`, `trust`, `denied_anchors`), on Linux too: user code with an exhaustive `switch` on
+  those errors must handle the new ones.
 - It applies on every macOS host and target, not only 10.9: it is a runtime trust policy, not a 10.9
   target behaviour, so `src/mavergreen.zig`'s `isMavericksTarget` does not gate it.
 
@@ -447,14 +453,21 @@ longer needs the 11.3 SDK as its libc.
   anyway (host mismatch, broken link). This is the family rule proposed as shared row
   `058-denied-extra-cert-outside-path`.
 - **Anchor check.** The anchor the chain reaches is hashed too (`Bundle.verifyAnchor`), so a chain that
-  reaches a denied root is denied even though `chain.pem` never carries the root.
+  reaches a denied root is denied even though `chain.pem` never carries the root. The anchor is also
+  hashed in the canonical form openssl's `X509_digest` sees (minimal length headers on its outer
+  SEQUENCE, signatureAlgorithm and signature, its tbsCertificate verbatim), so a denied root re-encoded in
+  a caller's bundle is still denied.
 - **Strict DER.** In a `.compiled` store the pre-pass also refuses a certificate that is not strictly
   encoded (`TlsCertificateNotVerified`), since a denied certificate re-encoded would hash differently yet
   verify the same. An
   `.upstream` store behaves exactly as upstream.
 - **`.self_signed`.** That union field carries no allocator or `Io`, so the per-handshake process-trust
   load uses `std.heap.page_allocator` and `std.Io.Threaded.global_single_threaded`. Putting a payload on
-  the field would break every caller that names it.
+  the field would break every caller that names it. That `Io` may be used from any thread at once: the
+  load only makes blocking file reads through it, which need neither concurrency nor cancelation.
+- **API, on every OS.** `tls.Client.InitError` gains `CertificateDenied` and `TrustStoreBroken`, and
+  `Options` gains `trust_store`, on Linux too: user code with an exhaustive `switch` on `InitError` must
+  handle the new errors.
 
 **Why.** The trust table's verdict is denied, untrusted or broken, and a client that only checks the
 verified path misses a denied certificate that verification never reaches.

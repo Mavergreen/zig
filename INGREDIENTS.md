@@ -38,7 +38,7 @@ neither repackages nor appears in the declared state.
 
 ## Trust
 
-- trust: mavergreen-trust 1: tests/trust-consumer-test.sh
+- trust: mavergreen-trust 1 and 2: tests/trust-consumer-test.sh
 
 ## Conformance deviations
 
