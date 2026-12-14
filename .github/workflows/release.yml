@@ -246,7 +246,7 @@ jobs:
     needs: [version-check, collect]
     if: needs.version-check.outputs.publish == 'yes'
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
