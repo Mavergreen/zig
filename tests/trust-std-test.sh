@@ -25,7 +25,9 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   bad_base64_broken trailing_bytes_after_cert_broken denied_anchor_dropped_at_load
   denied_anchor_cannot_shadow denied_anchor_reached_past_shadow ed448_anchor_skipped_store_works
   expired_anchor_skipped_not_broken unusable_but_well_formed_skipped os_bundle_loads
-  broken_load_is_empty_and_refuses reload_clears_previous empty_is_unset"
+  broken_load_is_empty_and_refuses broken_after_deny_leaves_no_deny reload_clears_previous
+  sha1_denied_anchor_dropped_at_load expired_denied_anchor_still_denied offmac_rescan_clears_compiled_fields
+  out_of_memory_is_broken_with_one_line empty_is_unset"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"

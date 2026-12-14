@@ -4,9 +4,9 @@
 #          Regenerates the zig-only trust test certificates into OUTDIR (default: this directory) with
 #          /usr/local/mavergreen/openssl35/bin/openssl: shadow-a and shadow-b, two self-signed roots with the
 #          same subject and different keys; leaf-shadow-a and leaf-shadow-b, issued by them (SAN
-#          DNS:trust-case.test, serverAuth); expired-root, self-signed and valid 2019-01-01 to 2020-01-01;
-#          ed448-root, a self-signed Ed448 root; and SUMS ("<name> sha256 <hex> sha1 <hex>"). Everything
-#          but expired-root is valid 2020-01-01 to 2099-12-31. Keys are throwaway and discarded, so a rerun
+#          DNS:trust-case.test, serverAuth); expired-root, self-signed and valid 2019-01-01 to 2020-01-01,
+#          and leaf-expired-root, issued by it; ed448-root, a self-signed Ed448 root; and SUMS ("<name>
+#          sha256 <hex> sha1 <hex>"). Everything but expired-root is valid 2020-01-01 to 2099-12-31. Keys are throwaway and discarded, so a rerun
 #          changes every certificate and digest.
 set -eu
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -42,10 +42,11 @@ root shadow-b "Shadow root" p256 "$V -sha256"
 leaf leaf-shadow-a "trust-case.test (shadow-a)" shadow-a
 leaf leaf-shadow-b "trust-case.test (shadow-b)" shadow-b
 root expired-root "Expired root" p256 "-not_before 20190101000000Z -not_after 20200101000000Z -sha256"
+leaf leaf-expired-root "trust-case.test (expired-root)" expired-root
 root ed448-root "Ed448 root" ed448 "$V"
 
 : > "$O/SUMS"
-for n in shadow-a shadow-b leaf-shadow-a leaf-shadow-b expired-root ed448-root; do
+for n in shadow-a shadow-b leaf-shadow-a leaf-shadow-b expired-root leaf-expired-root ed448-root; do
   "$OPENSSL" x509 -in "$O/$n.pem" -outform DER -out "$K/$n.der"
   printf '%s sha256 %s sha1 %s\n' "$n" \
     "$("$OPENSSL" dgst -sha256 -r "$K/$n.der" | cut -d' ' -f1)" \

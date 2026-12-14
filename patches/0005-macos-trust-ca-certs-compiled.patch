@@ -58,7 +58,7 @@
      const issuer_cert: Certificate = .{
          .buffer = cb.bytes.items,
          .index = bytes_index,
-@@ -38,9 +78,41 @@
+@@ -38,9 +78,42 @@
      // Every certificate in the bundle is pre-parsed before adding it, ensuring
      // that parsing will succeed here.
      const issuer = issuer_cert.parse() catch unreachable;
@@ -83,7 +83,8 @@
 +    return false;
 +}
 +
-+/// Whether one of the anchors the deny list dropped at load issued `subject`.
++/// Whether one of the anchors the deny list dropped at load issued `subject`. Expiry is not
++/// checked: these anchors never establish trust, they only name a refusal.
 +fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) bool {
 +    for (cb.denied_anchors.items) |index| {
 +        const anchor = (Certificate{ .buffer = cb.bytes.items, .index = index }).parse() catch continue;
@@ -101,7 +102,20 @@
  /// The returned bytes become invalid after calling any of the rescan functions
  /// or add functions.
  pub fn find(cb: Bundle, subject_name: []const u8) ?u32 {
-@@ -63,6 +135,9 @@
+@@ -60,9 +133,22 @@
+     return cb.map.getAdapted(subject_name, Adapter{ .cb = cb });
+ }
+ 
++/// Empties the bundle, its deny list included, and forgets where its anchors came from.
++pub fn clearRetainingCapacity(cb: *Bundle) void {
++    cb.bytes.clearRetainingCapacity();
++    cb.map.clearRetainingCapacity();
++    cb.deny_sha256.clearRetainingCapacity();
++    cb.deny_sha1.clearRetainingCapacity();
++    cb.denied_anchors.clearRetainingCapacity();
++    cb.trust = .unset;
++}
++
  pub fn deinit(cb: *Bundle, gpa: Allocator) void {
      cb.map.deinit(gpa);
      cb.bytes.deinit(gpa);
@@ -111,7 +125,7 @@
      cb.* = undefined;
  }
  
-@@ -89,6 +164,7 @@
+@@ -89,6 +175,7 @@
  }
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
@@ -119,9 +133,49 @@
  const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
  
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
+@@ -111,8 +198,7 @@
+         "/system/etc/security/cacerts", // Android
+     };
+ 
+-    cb.bytes.clearRetainingCapacity();
+-    cb.map.clearRetainingCapacity();
++    cb.clearRetainingCapacity();
+ 
+     scan: {
+         for (cert_file_paths) |cert_file_path| {
+@@ -138,8 +224,7 @@
+ const RescanWithPathError = AddCertsFromFilePathError;
+ 
+ fn rescanWithPath(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, cert_file_path: []const u8) RescanWithPathError!void {
+-    cb.bytes.clearRetainingCapacity();
+-    cb.map.clearRetainingCapacity();
++    cb.clearRetainingCapacity();
+     try addCertsFromFilePathAbsolute(cb, gpa, io, now, cert_file_path);
+     cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
+ }
+@@ -147,8 +232,7 @@
+ const RescanWindowsError = Allocator.Error || ParseCertError || std.posix.UnexpectedError || error{FileNotFound};
+ 
+ fn rescanWindows(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanWindowsError!void {
+-    cb.bytes.clearRetainingCapacity();
+-    cb.map.clearRetainingCapacity();
++    cb.clearRetainingCapacity();
+ 
+     _ = io;
+ 
 --- a/lib/std/crypto/Certificate/Bundle/macos.zig
 +++ b/lib/std/crypto/Certificate/Bundle/macos.zig
-@@ -31,9 +31,44 @@
+@@ -9,8 +9,7 @@
+ pub const RescanMacError = Allocator.Error || Io.File.OpenError || Io.File.Reader.Error || Io.File.SeekError || Bundle.ParseCertError || error{EndOfStream};
+ 
+ pub fn rescanMac(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanMacError!void {
+-    cb.bytes.clearRetainingCapacity();
+-    cb.map.clearRetainingCapacity();
++    cb.clearRetainingCapacity();
+ 
+     const keychain_paths = [2][]const u8{
+         "/System/Library/Keychains/SystemRootCertificates.keychain",
+@@ -31,9 +30,44 @@
          };
      }
  
@@ -168,7 +222,7 @@
      assert(mem.eql(u8, &db_header.signature, "kych"));
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,260 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -187,6 +241,8 @@
 +
 +const format_line = "mavergreen-trust 1";
 +const anchor_files = [_][]const u8{ "keychain-anchors.pem", "bundle-anchors.pem" };
++/// A real store is well under 1 MiB; the cap keeps every offset into `Bundle.bytes` within u32 and
++/// turns a runaway file into a broken store rather than an allocation of any size.
 +const max_file_bytes = 64 * 1024 * 1024;
 +const base64 = std.base64.standard.decoderWithIgnore(" \t\r\n");
 +
@@ -194,7 +250,7 @@
 +/// directory, or absolute). On success `cb.trust == .compiled`. On failure `cb` holds no anchors and
 +/// no deny, `cb.trust == .broken`, and one line naming the failing file has been written to stderr.
 +pub fn loadCompiledTrust(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, dir_path: []const u8) LoadTrustError!void {
-+    clear(cb);
++    cb.clearRetainingCapacity();
 +    var dir = Io.Dir.cwd().openDir(io, dir_path, .{}) catch |err| {
 +        cb.trust = .broken;
 +        var buf: [64]u8 = undefined;
@@ -214,26 +270,30 @@
 +
 +/// As `loadCompiledTrust`, with the store already open as `dir`; `dir_path` names it in messages.
 +fn loadFromDir(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, dir: Io.Dir, dir_path: []const u8) LoadTrustError!void {
-+    clear(cb);
-+    loadFiles(cb, gpa, io, now.toSeconds(), dir, dir_path) catch |err| {
-+        clear(cb);
++    cb.clearRetainingCapacity();
++    var file: []const u8 = "format";
++    loadFiles(cb, gpa, io, now.toSeconds(), dir, dir_path, &file) catch |err| {
++        cb.clearRetainingCapacity();
 +        cb.trust = .broken;
++        if (err == error.OutOfMemory) reportBroken(io, &.{ dir_path, "/", file }, "out of memory");
 +        return err;
 +    };
 +    cb.trust = .compiled;
 +}
 +
-+fn clear(cb: *Bundle) void {
-+    cb.bytes.clearRetainingCapacity();
-+    cb.map.clearRetainingCapacity();
-+    cb.deny_sha256.clearRetainingCapacity();
-+    cb.deny_sha1.clearRetainingCapacity();
-+    cb.denied_anchors.clearRetainingCapacity();
-+    cb.trust = .unset;
-+}
 +
-+fn loadFiles(cb: *Bundle, gpa: Allocator, io: Io, now_sec: i64, dir: Io.Dir, dir_path: []const u8) LoadTrustError!void {
++/// `file` is kept naming the file being loaded, for the message an OutOfMemory gets.
++fn loadFiles(
++    cb: *Bundle,
++    gpa: Allocator,
++    io: Io,
++    now_sec: i64,
++    dir: Io.Dir,
++    dir_path: []const u8,
++    file: *[]const u8,
++) LoadTrustError!void {
 +    {
++        file.* = "format";
 +        const format = try readFile(gpa, io, dir, dir_path, "format");
 +        defer gpa.free(format);
 +        if (!formatOk(format)) {
@@ -242,11 +302,13 @@
 +        }
 +    }
 +    {
++        file.* = "deny";
 +        const deny = try readFile(gpa, io, dir, dir_path, "deny");
 +        defer gpa.free(deny);
 +        try parseDeny(cb, gpa, io, deny, dir_path);
 +    }
 +    for (anchor_files) |name| {
++        file.* = name;
 +        const pem = try readFile(gpa, io, dir, dir_path, name);
 +        defer gpa.free(pem);
 +        try addAnchors(cb, gpa, io, now_sec, pem, dir_path, name);
@@ -340,21 +402,28 @@
 +        }
 +        cb.bytes.items.len += decoded_len;
 +        const cert_der = cb.bytes.items[decoded_start..];
++        const parsed = Certificate.parse(.{ .buffer = cb.bytes.items, .index = decoded_start });
++
++        // Before the expiry skip and parseCert's subject dedupe, so a denied anchor cannot shadow a
++        // good one, and is kept aside, expired or not, so that a chain reaching it is reported denied
++        // rather than untrusted. One Zig cannot parse is dropped: a chain reaching it is untrusted.
++        if (cb.isDenied(cert_der)) {
++            if (parsed) |_| {
++                try cb.denied_anchors.append(gpa, decoded_start);
++            } else |_| {
++                cb.bytes.items.len = decoded_start;
++            }
++            continue;
++        }
 +
 +        // A certificate Zig cannot use (an unsupported algorithm, an unknown OID) or one that has
 +        // expired is part of a sound store all the same: leave it out and keep the rest.
-+        const parsed = Certificate.parse(.{ .buffer = cb.bytes.items, .index = decoded_start }) catch {
++        const usable = parsed catch {
 +            cb.bytes.items.len = decoded_start;
 +            continue;
 +        };
-+        if (now_sec > parsed.validity.not_after) {
++        if (now_sec > usable.validity.not_after) {
 +            cb.bytes.items.len = decoded_start;
-+            continue;
-+        }
-+        // Before parseCert's subject dedupe, so a denied anchor cannot shadow a good one; kept aside
-+        // so that a chain reaching it is reported denied rather than untrusted.
-+        if (cb.isDenied(cert_der)) {
-+            try cb.denied_anchors.append(gpa, decoded_start);
 +            continue;
 +        }
 +        cb.parseCert(gpa, decoded_start, now_sec) catch |err| switch (err) {
