@@ -34,7 +34,10 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   denied_after_anchor_point denied_extra_cert_outside_path denied_beats_untrusted denied_beats_host_mismatch
   broken_store_refuses_bundle caller_bundle_anchor_vetoed caller_bundle_refused_by_broken_store
   self_signed_pin_denied self_signed_accepts_undenied self_signed_refused_by_broken_store
-  no_verification_unchanged offmac_caller_bundle_upstream"
+  no_verification_unchanged offmac_caller_bundle_upstream denied_leaf_trailing_byte
+  denied_intermediate_long_form_length denied_leaf_outer_sigalg_mismatch undenied_leaf_trailing_byte_refused
+  strict_control_accepts outer_sigalg_mismatch_anchor_broken long_form_length_anchor_broken
+  denied_in_second_certificate_message"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"

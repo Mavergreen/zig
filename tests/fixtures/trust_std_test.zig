@@ -385,7 +385,15 @@ test "unusable_but_well_formed_skipped" {
     const sig_algo = try der.Element.parse(d, tbs.slice.end);
     const oid = try der.Element.parse(d, sig_algo.slice.start);
     try testing.expectEqual(der.Tag.object_identifier, oid.identifier.tag);
-    d[oid.slice.end - 1] = 0x7f; // ecdsa-with-SHA256 becomes 1.2.840.10045.4.3.127, which Zig does not know
+    // The tbsCertificate's signature field, which must stay equal to the outer signatureAlgorithm.
+    const version = try der.Element.parse(d, tbs.slice.start);
+    const serial = try der.Element.parse(d, version.slice.end);
+    const inner_algo = try der.Element.parse(d, serial.slice.end);
+    const inner_oid = try der.Element.parse(d, inner_algo.slice.start);
+    try testing.expectEqualSlices(u8, d[oid.slice.start..oid.slice.end], d[inner_oid.slice.start..inner_oid.slice.end]);
+    // ecdsa-with-SHA256 becomes 1.2.840.10045.4.3.127, which Zig does not know
+    d[oid.slice.end - 1] = 0x7f;
+    d[inner_oid.slice.end - 1] = 0x7f;
     try testing.expectError(error.CertificateHasUnrecognizedObjectId, (Certificate{ .buffer = d, .index = 0 }).parse());
     const pem = try pemOf(d);
     defer testing.allocator.free(pem);
@@ -823,4 +831,153 @@ test "offmac_caller_bundle_upstream" {
     var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
     defer caller.deinit(testing.allocator);
     try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, null));
+}
+
+// A certificate re-encoded without changing what is signed (a trailing byte, a non-minimal length,
+// parameters added to the outer signatureAlgorithm) hashes differently from the one denied. With a
+// veto store, every certificate sent must be strictly encoded, or the chain is refused.
+
+/// The handshake's verdict on `chain`, a list of DER certificates.
+fn verdictOfDer(chain: []const []const u8, ca: flight.CaMode) !flight.Verdict {
+    return flight.verifyChain(testing.allocator, testing.io, chain, host, ca, null);
+}
+
+fn derHeader(buf: *[4]u8, tag: u8, len: usize) []const u8 {
+    buf[0] = tag;
+    if (len < 0x80) {
+        buf[1] = @intCast(len);
+        return buf[0..2];
+    }
+    if (len < 0x100) {
+        buf[1] = 0x81;
+        buf[2] = @intCast(len);
+        return buf[0..3];
+    }
+    buf[1] = 0x82;
+    std.mem.writeInt(u16, buf[2..4], @intCast(len), .big);
+    return buf[0..4];
+}
+
+/// `pem`'s certificate with `0x00` appended. Free with testing.allocator.
+fn withTrailingByte(pem: []const u8) ![]u8 {
+    const d = try derOf(pem);
+    defer testing.allocator.free(d);
+    return std.mem.concat(testing.allocator, u8, &.{ d, &.{0x00} });
+}
+
+/// `pem`'s certificate with its outer length in four bytes, not two. Free with testing.allocator.
+fn withLongFormLength(pem: []const u8) ![]u8 {
+    const d = try derOf(pem);
+    defer testing.allocator.free(d);
+    try testing.expectEqualSlices(u8, &.{ 0x30, 0x82 }, d[0..2]);
+    return std.mem.concat(testing.allocator, u8, &.{ &.{ 0x30, 0x84, 0x00, 0x00 }, d[2..] });
+}
+
+/// `pem`'s certificate with NULL parameters added to its outer signatureAlgorithm, which no longer
+/// equals the tbsCertificate's signature field. Free with testing.allocator.
+fn withOuterSigalgParams(pem: []const u8) ![]u8 {
+    const d = try derOf(pem);
+    defer testing.allocator.free(d);
+    const der = Certificate.der;
+    const cert = try der.Element.parse(d, 0);
+    const tbs = try der.Element.parse(d, cert.slice.start);
+    const alg = try der.Element.parse(d, tbs.slice.end);
+    var alg_header: [4]u8 = undefined;
+    var cert_header: [4]u8 = undefined;
+    const new_alg = try std.mem.concat(testing.allocator, u8, &.{
+        derHeader(&alg_header, 0x30, alg.slice.end - alg.slice.start + 2), d[alg.slice.start..alg.slice.end], &.{ 0x05, 0x00 },
+    });
+    defer testing.allocator.free(new_alg);
+    const contents_len = (tbs.slice.end - cert.slice.start) + new_alg.len + (cert.slice.end - alg.slice.end);
+    return std.mem.concat(testing.allocator, u8, &.{
+        derHeader(&cert_header, 0x30, contents_len), d[cert.slice.start..tbs.slice.end], new_alg, d[alg.slice.end..cert.slice.end],
+    });
+}
+
+fn compiledR1Denying(cb: *Bundle, denied_pem: ?[]const u8) !void {
+    if (denied_pem) |p| {
+        const deny = try sha256Line(p);
+        try loadStore(cb, .{ .keychain = r1_pem, .deny = &deny });
+    } else try loadStore(cb, .{ .keychain = r1_pem });
+}
+
+fn expectNotAccepted(verdict: flight.Verdict) !void {
+    if (verdict == .accept) return error.TestExpectedRefusal;
+}
+
+test "denied_leaf_trailing_byte" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, leaf_r1_pem);
+    const leaf = try withTrailingByte(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+}
+
+test "denied_intermediate_long_form_length" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, i1_pem);
+    const leaf = try derOf(leaf_i1_pem);
+    defer testing.allocator.free(leaf);
+    const intermediate = try withLongFormLength(i1_pem);
+    defer testing.allocator.free(intermediate);
+    try expectNotAccepted(try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
+}
+
+test "denied_leaf_outer_sigalg_mismatch" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, leaf_r1_pem);
+    const leaf = try withOuterSigalgParams(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+}
+
+test "undenied_leaf_trailing_byte_refused" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, null);
+    const leaf = try withTrailingByte(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+}
+
+test "strict_control_accepts" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, null);
+    const leaf = try derOf(leaf_i1_pem);
+    defer testing.allocator.free(leaf);
+    const intermediate = try derOf(i1_pem);
+    defer testing.allocator.free(intermediate);
+    try testing.expectEqual(flight.Verdict.accept, try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
+}
+
+test "outer_sigalg_mismatch_anchor_broken" {
+    const d = try withOuterSigalgParams(r1_pem);
+    defer testing.allocator.free(d);
+    const pem = try pemOf(d);
+    defer testing.allocator.free(pem);
+    try expectBroken(.{ .keychain = pem }, "keychain-anchors.pem", "certificate block 1 is not a certificate");
+}
+
+test "long_form_length_anchor_broken" {
+    const d = try withLongFormLength(r1_pem);
+    defer testing.allocator.free(d);
+    const pem = try pemOf(d);
+    defer testing.allocator.free(pem);
+    try expectBroken(.{ .keychain = pem }, "keychain-anchors.pem", "certificate block 1 is not a certificate");
+}
+
+test "denied_in_second_certificate_message" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try compiledR1Denying(&cb, leaf_r2_pem);
+    const first = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(first);
+    const second = try derOf(leaf_r2_pem);
+    defer testing.allocator.free(second);
+    const chains: []const []const []const u8 = &.{ &.{first}, &.{second} };
+    try testing.expectEqual(flight.Verdict.denied, try flight.verifyChains(testing.allocator, testing.io, chains, host, .{ .bundle = &cb }, null));
 }

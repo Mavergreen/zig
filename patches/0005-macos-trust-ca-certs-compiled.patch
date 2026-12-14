@@ -58,7 +58,7 @@
      const issuer_cert: Certificate = .{
          .buffer = cb.bytes.items,
          .index = bytes_index,
-@@ -38,9 +78,44 @@
+@@ -38,9 +78,45 @@
      // Every certificate in the bundle is pre-parsed before adding it, ensuring
      // that parsing will succeed here.
      const issuer = issuer_cert.parse() catch unreachable;
@@ -100,11 +100,12 @@
 +pub const SystemTrust = @import("Bundle/mavergreen_trust.zig").SystemTrust;
 +pub const loadSystemTrust = @import("Bundle/mavergreen_trust.zig").loadSystemTrust;
 +pub const mavergreen_trust_root = @import("Bundle/mavergreen_trust.zig").mavergreen_trust_root;
++pub const isWellFormedCertificate = @import("Bundle/mavergreen_trust.zig").isWellFormedCertificate;
 +
  /// The returned bytes become invalid after calling any of the rescan functions
  /// or add functions.
  pub fn find(cb: Bundle, subject_name: []const u8) ?u32 {
-@@ -60,9 +135,22 @@
+@@ -60,9 +136,22 @@
      return cb.map.getAdapted(subject_name, Adapter{ .cb = cb });
  }
  
@@ -127,7 +128,7 @@
      cb.* = undefined;
  }
  
-@@ -89,6 +177,8 @@
+@@ -89,6 +178,8 @@
  }
  
  const rescanMac = @import("Bundle/macos.zig").rescanMac;
@@ -136,7 +137,7 @@
  const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
  
  const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
-@@ -111,8 +201,7 @@
+@@ -111,8 +202,7 @@
          "/system/etc/security/cacerts", // Android
      };
  
@@ -146,7 +147,7 @@
  
      scan: {
          for (cert_file_paths) |cert_file_path| {
-@@ -138,8 +227,7 @@
+@@ -138,8 +228,7 @@
  const RescanWithPathError = AddCertsFromFilePathError;
  
  fn rescanWithPath(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp, cert_file_path: []const u8) RescanWithPathError!void {
@@ -156,7 +157,7 @@
      try addCertsFromFilePathAbsolute(cb, gpa, io, now, cert_file_path);
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
  }
-@@ -147,8 +235,7 @@
+@@ -147,8 +236,7 @@
  const RescanWindowsError = Allocator.Error || ParseCertError || std.posix.UnexpectedError || error{FileNotFound};
  
  fn rescanWindows(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanWindowsError!void {
@@ -231,7 +232,7 @@
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,323 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -490,9 +491,12 @@
 +    return std.fmt.bufPrint(buf, "certificate block {d} {s}", .{ block, what }) catch "certificate block";
 +}
 +
-+/// `der_bytes` is exactly one DER SEQUENCE holding a SEQUENCE (tbsCertificate), a SEQUENCE
-+/// (signatureAlgorithm) and a BIT STRING (signature), each lying within its parent.
-+fn isWellFormedCertificate(der_bytes: []const u8) bool {
++/// `der_bytes` is exactly one strictly encoded certificate: a DER SEQUENCE holding a SEQUENCE
++/// (tbsCertificate), a SEQUENCE (signatureAlgorithm) and a BIT STRING (signature) that fill it
++/// exactly, each with the shortest length header, and a signatureAlgorithm that is byte for byte the
++/// tbsCertificate's `signature` field (RFC 5280 4.1.1.2). None of those bytes is signed by the issuer,
++/// so only a certificate that is strict on them has one encoding, and one digest to deny.
++pub fn isWellFormedCertificate(der_bytes: []const u8) bool {
 +    if (der_bytes.len > std.math.maxInt(u32)) return false;
 +    const limit: u32 = @intCast(der_bytes.len);
 +    const certificate = element(der_bytes, 0, limit, .sequence) orelse return false;
@@ -500,27 +504,43 @@
 +    const tbs = element(der_bytes, certificate.slice.start, limit, .sequence) orelse return false;
 +    const algorithm = element(der_bytes, tbs.slice.end, limit, .sequence) orelse return false;
 +    const signature = element(der_bytes, algorithm.slice.end, limit, .bitstring) orelse return false;
-+    return signature.slice.end == limit;
++    if (signature.slice.end != limit) return false;
++
++    // In tbsCertificate: an optional [0] version, the serialNumber, then the signature field.
++    var index = tbs.slice.start;
++    if (index < tbs.slice.end and der_bytes[index] == 0xa0)
++        index = (header(der_bytes, index, tbs.slice.end) orelse return false).slice.end;
++    index = (header(der_bytes, index, tbs.slice.end) orelse return false).slice.end;
++    const inner = element(der_bytes, index, tbs.slice.end, .sequence) orelse return false;
++    return mem.eql(u8, der_bytes[index..inner.slice.end], der_bytes[tbs.slice.end..algorithm.slice.end]);
 +}
 +
-+/// The universal-class element of type `tag` at `index`, when its header and contents end by `limit`.
++/// The universal-class element of type `tag` at `index`, as `header` finds it.
 +fn element(bytes: []const u8, index: u32, limit: u32, tag: der.Tag) ?der.Element {
++    const e = header(bytes, index, limit) orelse return null;
++    const constructed: der.PC = if (tag == .sequence) .constructed else .primitive;
++    if (e.identifier.class != .universal or e.identifier.tag != tag or e.identifier.pc != constructed) return null;
++    return e;
++}
++
++/// The element at `index`, when its length header is the shortest one for its contents and its
++/// header and contents end by `limit`.
++fn header(bytes: []const u8, index: u32, limit: u32) ?der.Element {
 +    if (limit < index or limit - index < 2) return null;
 +    const size_byte = bytes[index + 1];
 +    var header_len: u64 = 2;
 +    var contents_len: u64 = size_byte;
 +    if (size_byte >> 7 != 0) {
 +        const len_size = size_byte & 0x7f;
-+        if (len_size > @sizeOf(u32) or limit - index - 2 < len_size) return null;
++        if (len_size == 0 or len_size > @sizeOf(u32) or limit - index - 2 < len_size) return null;
++        if (bytes[index + 2] == 0) return null;
 +        header_len += len_size;
 +        contents_len = 0;
 +        for (bytes[index + 2 ..][0..len_size]) |b| contents_len = (contents_len << 8) | b;
++        if (contents_len < 0x80) return null;
 +    }
 +    if (index + header_len + contents_len > limit) return null;
-+    const e = der.Element.parse(bytes, index) catch return null;
-+    const constructed: der.PC = if (tag == .sequence) .constructed else .primitive;
-+    if (e.identifier.class != .universal or e.identifier.tag != tag or e.identifier.pc != constructed) return null;
-+    return e;
++    return der.Element.parse(bytes, index) catch null;
 +}
 +
 +/// Writes `zig: <path>: <reason>; trusting nothing` to stderr in one write.
