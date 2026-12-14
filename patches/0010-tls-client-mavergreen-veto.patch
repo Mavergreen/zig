@@ -54,7 +54,7 @@
                                  }) {
                                      handshake_state = .trust_chain_established;
                                      break :cert;
-@@ -1603,6 +1621,72 @@
+@@ -1603,6 +1621,77 @@
      }
  };
  
@@ -92,7 +92,7 @@
 +/// any certificate in it (`error.CertificateDenied`), or else when any is not strictly encoded
 +/// (`error.TlsCertificateNotVerified`): a denied certificate re-encoded, with a trailing byte, say,
 +/// would hash differently yet verify the same. Runs before any certificate is parsed, on every
-+/// Certificate message, even one after trust is established.
++/// Certificate message, even one after trust is established. Only a `.compiled` store vetoes.
 +fn vetoCertificates(options: *const Options, store: *const Certificate.Bundle, message: tls.Decoder, tls_version: tls.ProtocolVersion) !void {
 +    const shared = switch (options.ca) {
 +        .bundle => |ca| store == ca.bundle,
@@ -100,7 +100,12 @@
 +    };
 +    if (shared) try options.ca.bundle.lock.lockShared(options.ca.bundle.io);
 +    defer if (shared) options.ca.bundle.lock.unlockShared(options.ca.bundle.io);
-+    if (store.trust == .broken) return error.TrustStoreBroken;
++    switch (store.trust) {
++        .broken => return error.TrustStoreBroken,
++        .compiled => {},
++        // Without ca-certs' compiled trust there is no deny list: upstream's behaviour, unchanged.
++        .unset, .upstream => return,
++    }
 +    var hsd = message;
 +    if (tls_version == .tls_1_3) {
 +        try hsd.ensure(1);

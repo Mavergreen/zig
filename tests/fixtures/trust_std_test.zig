@@ -901,8 +901,10 @@ fn compiledR1Denying(cb: *Bundle, denied_pem: ?[]const u8) !void {
     } else try loadStore(cb, .{ .keychain = r1_pem });
 }
 
-fn expectNotAccepted(verdict: flight.Verdict) !void {
-    if (verdict == .accept) return error.TestExpectedRefusal;
+/// A certificate that is not strict DER is refused as untrusted, not accepted, and not reported
+/// denied: its digest is not the one on the deny list.
+fn expectRefusedAsMalformed(verdict: flight.Verdict) !void {
+    try testing.expectEqualDeep(flight.Verdict{ .untrusted = error.TlsCertificateNotVerified }, verdict);
 }
 
 test "denied_leaf_trailing_byte" {
@@ -911,7 +913,7 @@ test "denied_leaf_trailing_byte" {
     try compiledR1Denying(&cb, leaf_r1_pem);
     const leaf = try withTrailingByte(leaf_r1_pem);
     defer testing.allocator.free(leaf);
-    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+    try expectRefusedAsMalformed(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
 }
 
 test "denied_intermediate_long_form_length" {
@@ -922,7 +924,7 @@ test "denied_intermediate_long_form_length" {
     defer testing.allocator.free(leaf);
     const intermediate = try withLongFormLength(i1_pem);
     defer testing.allocator.free(intermediate);
-    try expectNotAccepted(try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
+    try expectRefusedAsMalformed(try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
 }
 
 test "denied_leaf_outer_sigalg_mismatch" {
@@ -931,7 +933,7 @@ test "denied_leaf_outer_sigalg_mismatch" {
     try compiledR1Denying(&cb, leaf_r1_pem);
     const leaf = try withOuterSigalgParams(leaf_r1_pem);
     defer testing.allocator.free(leaf);
-    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+    try expectRefusedAsMalformed(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
 }
 
 test "undenied_leaf_trailing_byte_refused" {
@@ -940,7 +942,22 @@ test "undenied_leaf_trailing_byte_refused" {
     try compiledR1Denying(&cb, null);
     const leaf = try withTrailingByte(leaf_r1_pem);
     defer testing.allocator.free(leaf);
-    try expectNotAccepted(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+    try expectRefusedAsMalformed(try verdictOfDer(&.{leaf}, .{ .bundle = &cb }));
+}
+
+test "upstream_store_trailing_byte_upstream_verdict" {
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    const leaf = try withTrailingByte(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    var upstream: Bundle = .empty;
+    upstream.trust = .upstream;
+    const chain: []const []const u8 = &.{leaf};
+    try testing.expectEqual(flight.Verdict.accept, try flight.verifyChain(testing.allocator, testing.io, chain, host, .{ .bundle = &caller }, &upstream));
+    var compiled: Bundle = .empty;
+    defer compiled.deinit(testing.allocator);
+    try loadStore(&compiled, .{});
+    try expectRefusedAsMalformed(try flight.verifyChain(testing.allocator, testing.io, chain, host, .{ .bundle = &caller }, &compiled));
 }
 
 test "strict_control_accepts" {
