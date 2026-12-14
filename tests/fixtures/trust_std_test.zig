@@ -1272,3 +1272,19 @@ test "expired_leaf_under_unsent_denied_root_denied" {
     try loadStore(&other, .{ .keychain = r1_pem });
     try testing.expectEqualDeep(flight.Verdict{ .untrusted = error.CertificateExpired }, try flight.verifyChainsAt(testing.allocator, testing.io, chains, host, .{ .bundle = &other }, null, after_expiry));
 }
+
+// A tbs line is looked up wherever the tbsCertificate can be found, the first child of the outer
+// SEQUENCE, even when bytes trail that SEQUENCE: a denied intermediate with a byte appended is
+// denied (ca-certs' row 064), not merely refused as malformed.
+
+test "tbs_deny_refuses_trailing_byte_intermediate" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const line = try tbsLine(i1_pem);
+    try loadStore(&cb, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem, .deny = &line });
+    const leaf = try derOf(leaf_i1_pem);
+    defer testing.allocator.free(leaf);
+    const intermediate = try withTrailingByte(i1_pem);
+    defer testing.allocator.free(intermediate);
+    try testing.expectEqual(flight.Verdict.denied, try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
+}

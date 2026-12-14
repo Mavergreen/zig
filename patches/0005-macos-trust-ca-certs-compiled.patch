@@ -73,7 +73,7 @@
 +}
 +
 +/// Whether the SHA-256 or SHA-1 digest of `der_bytes`, or the SHA-256 digest of its tbsCertificate
-+/// when it is a well-formed certificate, is on the deny list.
++/// wherever that can be found (bytes trailing the certificate notwithstanding), is on the deny list.
 +pub fn isDenied(cb: *const Bundle, der_bytes: []const u8) bool {
 +    if (cb.deny_tbs_sha256.count() != 0) {
 +        if (@import("Bundle/mavergreen_trust.zig").tbsCertificate(der_bytes)) |tbs| {
@@ -255,7 +255,7 @@
  fn scanReader(cb: *Bundle, gpa: Allocator, reader: *Io.Reader, now_sec: i64) !void {
 --- /dev/null
 +++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,418 @@
 +//! Loads the trust store Mavergreen's ca-certs compiles: a directory holding `format`, `deny`,
 +//! `keychain-anchors.pem` and `bundle-anchors.pem`. The store is all or nothing: anything malformed
 +//! leaves the bundle with no anchors, `trust == .broken`, and one line on stderr.
@@ -586,10 +586,15 @@
 +    return buf[0 .. 2 + len_bytes];
 +}
 +
-+/// The tbsCertificate of `der_bytes`, its whole TLV, when `der_bytes` is a well-formed certificate.
++/// The tbsCertificate of `der_bytes`, its whole TLV as it appears, for the deny lookup: the first
++/// child of the outer SEQUENCE, wherever both lie within `der_bytes`, even when bytes trail the
++/// outer SEQUENCE or a length is not minimal. Whether the certificate is otherwise acceptable is
++/// for `isWellFormedCertificate` and `isStrictCertificate` to say.
 +pub fn tbsCertificate(der_bytes: []const u8) ?[]const u8 {
-+    const outer = outerLayer(der_bytes, .lenient) orelse return null;
-+    return der_bytes[outer.tbs_start..outer.tbs.slice.end];
++    if (der_bytes.len > std.math.maxInt(u32)) return null;
++    const certificate = element(der_bytes, 0, @intCast(der_bytes.len), .sequence, .lenient) orelse return null;
++    const tbs = element(der_bytes, certificate.slice.start, certificate.slice.end, .sequence, .lenient) orelse return null;
++    return der_bytes[certificate.slice.start..tbs.slice.end];
 +}
 +
 +/// `der_bytes` is a well-formed certificate whose outer layer has one encoding: every length header
