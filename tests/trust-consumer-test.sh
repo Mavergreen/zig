@@ -5,7 +5,8 @@
 #          tests/fixtures/trust_probe.zig (built once with ZIG; ZIG_LIB_DIR, when set, is passed as
 #          --zig-lib-dir) and trust_flight.zig's in-memory flight. TRUST_CASES is the table (default:
 #          the installed /usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases). SKIP (77) when ZIG
-#          is unset or there is no table. On Linux it runs by hand, with TRUST_CASES naming a ca-certs
+#          is unset, or off Darwin when there is no table; on Darwin, where the zig pkgs require
+#          ca-certs, no table fails. On Linux it runs by hand, with TRUST_CASES naming a ca-certs
 #          checkout's tests/trust-cases; its Darwin-only rows print "not run".
 #          Each consumer/*/ row loads a copy of its outputs/ ($STORE, mode 000 for unreadable=outputs,
 #          which is not run as root) and verifies chain.pem for trust-case.test: every row gives its
@@ -30,7 +31,10 @@ fail() { echo "FAIL trust-consumer-test: $1"; exit 1; }
 skip() { echo "SKIP trust-consumer-test: $1"; exit 77; }
 [ -n "${ZIG:-}" ] || skip "ZIG names no zig"
 TC="${1:-/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases}"
-[ -d "$TC/consumer" ] || skip "no consumer table at $TC"
+if [ ! -d "$TC/consumer" ]; then
+  [ "$(uname -s)" != Darwin ] || fail "no consumer table at $TC: the zig pkgs require ca-certs"
+  skip "no consumer table at $TC"
+fi
 TC="$(cd "$TC" && pwd -P)"
 
 W="$(mktemp -d "${TMPDIR:-/tmp}/trust-consumer-test.XXXXXX")"
