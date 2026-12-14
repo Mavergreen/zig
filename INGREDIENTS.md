@@ -23,7 +23,7 @@ neither repackages nor appears in the declared state.
 | Tool | Pinned in | Renovate | Used by |
 |---|---|---|---|
 | Longboat (installs the 10.9 SDK that clang22 needs) | `components/longboat/version` | ✅ `github-releases` on `Mavergreen/longboat` | CI only |
-| ca-certs (the roots Zig's TLS adds on 10.9, whose keychain lacks GitHub's and Let's Encrypt's) | `components/ca-certs/version` | ✅ `github-releases` on `Mavergreen/ca-certs`, `-mavericks.N` versioning | CI only: on-mavericks installs it between smoke-native's two HTTPS passes |
+| ca-certs (the compiled trust Zig's TLS on macOS enforces; both pkgs `--requires ca-certs`) | `components/ca-certs/version` | ✅ `github-releases` on `Mavergreen/ca-certs`, `-mavericks.N` versioning | CI only: on-mavericks and modern-smoke install it before the zig pkgs and run its consumer table (`tests/trust-consumer-test.sh`) |
 | clang-22's native pkg (links a Zig static library in the 10.9 guest) | `components/clang/version`, the pin above | as above | CI only: on-mavericks installs it for smoke-native's uselib_clang22 |
 
 ## Versioning
@@ -38,7 +38,7 @@ neither repackages nor appears in the declared state.
 
 ## Trust
 
-- trust: deviates: union without the Deny veto; PORT.md admits it (QUEUE: Close the keychain-distrust gap)
+- trust: mavergreen-trust 1: tests/trust-consumer-test.sh
 
 ## Conformance deviations
 

@@ -265,42 +265,63 @@ holds both halves: `riscv64-linux` is refused with the message, and an x86_64 ta
 `llvm-config` automatically, so only the X86 requirement in `Findllvm.cmake` would need a look. Drop
 the patch if upstream Zig learns to build against a partial LLVM.
 
-## 0005-macos-trust-ca-certs-bundle.patch
+## 0005-macos-trust-ca-certs-compiled.patch
 
 **What.** On macOS, `std.crypto.Certificate.Bundle.rescanMac` (what `rescan` calls, and so what
-`std.http.Client` and `zig fetch` trust) reads the keychains as upstream does, then adds the ca-certs
-bundle at `/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt` when it is there,
-through the new `pub fn addMavergreenBundle(cb, gpa, io, now, path) void` (also reachable as
-`Bundle.addMavergreenBundle`).
-- The bundle is read whole into a scratch `Bundle` first and merged only when every PEM block in it
-  parsed, so `cb` gains all of the bundle's certificates or none of them.
-- An absent file adds nothing and says nothing.
-- Any other failure (unreadable, bad base64, a missing `END CERTIFICATE`, an unparseable
-  certificate, or no usable certificate at all) is one `std.log.warn` ("skipping the ca-certs bundle
-  <path>: <error>"); the keychain roots are kept and the scan succeeds.
-- It applies on every macOS host and target, not only 10.9: it is a runtime addition to the trust
-  store, not a 10.9 target behaviour, so `src/mavergreen.zig`'s `isMavericksTarget` does not gate it.
+`std.http.Client` and `zig fetch` trust) trusts exactly what ca-certs compiles, not the keychains. A new
+OS-agnostic loader, `Bundle/mavergreen_trust.zig`, reads a build directory under
+`/usr/local/mavergreen/ca-certs/var/trust` (`mavergreen_trust_root`) into a `Bundle`, which gains a deny
+set (SHA-256 and SHA-1 of whole certificates, and SHA-256 of tbsCertificates) and a `trust` state.
+- **Which build.** `uid/<getuid>/current` when it exists (lstat succeeds), else `system/current` when
+  lstat on the uid one fails with FileNotFound or NotDir. Any other lstat error is store-broken. The
+  chosen `current` is opened once as a directory and every file is read relative to that handle.
+- **Files**, in order: `format`, `deny`, `keychain-anchors.pem`, `bundle-anchors.pem`.
+- **Formats.** `mavergreen-trust 1` and `mavergreen-trust 2` are accepted: the first line must be
+  exactly that, alone or followed by `\n` and anything. Format 2 adds `tbs-sha256 <hex>` deny lines, and
+  a `tbs-sha256` line in a format-1 store is broken. A whole-certificate fingerprint can be changed
+  without the key (re-encode the signature, say), and the hash of the signed part (the tbsCertificate)
+  cannot.
+- **Deny.** Every line is empty, starts with `#`, or is exactly `sha256 ` plus 64 lowercase hex digits,
+  `sha1 ` plus 40, or (format 2) `tbs-sha256 ` plus 64. Any other line makes the store broken.
+- **Anchor parse rule.** Malformed PEM (bad base64, a BEGIN without END) or DER that is not a well-formed
+  certificate (an outer SEQUENCE of exactly SEQUENCE, SEQUENCE, BIT STRING, with nothing after it in the
+  block) breaks the store. A well-formed certificate Zig cannot use (an Ed448 key, an unknown OID, an
+  unsupported field) or an expired one is skipped, and the rest of the store works. Text between blocks
+  and empty files are skipped.
+- **Deny filter.** An anchor whose digest is denied is dropped before subject dedupe, so it cannot shadow
+  a good anchor. It is kept in a side list, `denied_anchors`, so a chain that reaches it is still reported
+  denied (the shared table's row 043 sends only the leaf). The side list never establishes trust.
+- **States.** `.compiled` (loaded), `.broken` (no anchors, no deny, `error.TrustStoreBroken`, one stderr
+  line `zig: <path>: <reason>; trusting nothing`, written with one write to `Io.File.stderr()`, never
+  `std.log`), `.upstream` (no `var/trust`: one stderr line `zig: ca-certs is not installed (no
+  <trust_root>); trusting as upstream Zig does`, then upstream's keychain scan with 0006).
+  An unreadable `var/trust`, parent, `uid/<uid>` or build directory is broken, never absent, and never
+  falls back to the keychains.
+- **Test seam.** `loadCompiledTrust(dir)` and `loadSystemTrust(root, uid)` take an explicit path and are
+  called by the test programs. They are plain std functions, not a relocation: nothing finds a store
+  beside the zig tree, so no ownership or writability check is needed. No environment variable is a trust
+  seam, and `SSL_CERT_FILE` and `SSL_CERT_DIR` stay unread on macOS, as upstream. `rescanMacAt(root)`
+  and `loadProcessTrust` are the same path-taking forms the tests drive.
+- It applies on every macOS host and target, not only 10.9: it is a runtime trust policy, not a 10.9
+  target behaviour, so `src/mavergreen.zig`'s `isMavericksTarget` does not gate it.
 
-**Why.** 10.9's keychain roots stopped at Apple's last update for 10.9: newer roots (ISRG Root X1
-among them) are missing, so HTTPS from `zig fetch` can fail where a current Mozilla set succeeds. The family's ca-certs product installs that
-set at one contract path, and golang's macOS root store takes the union of the keychain and the same
-bundle; Zig's does the same here, so the two agree on what is trusted. ca-certs stays optional: the
-zig pkg never `--requires` it.
+**Why.** 10.9's keychain roots stopped at Apple's last update for 10.9, so newer roots (ISRG Root X1
+among them) are missing and HTTPS from `zig fetch` can fail. ca-certs compiles one trust decision from
+the keychains and its Mozilla bundle, with a deny list, and every family consumer is meant to enforce it
+identically (golang, openssl and zig pass the same table, `tests/trust-consumer-test.sh`). Upstream Zig
+read the keychain files' certificates and ignored their trust settings, so it also trusted what an
+administrator had distrusted; this closes that gap by trusting only what ca-certs compiled. Both pkgs
+`--require` ca-certs.
 
-**Invariant.** Without ca-certs, the trust store is exactly upstream's keychain roots. With it, the
-store is the union, never just the bundle. A bad file at the contract path never fails or crashes a
-fetch: it is skipped with one warning. `tests/trust-test.sh` holds these (`keychain_roots`,
-`bundle_adds_certs`, `bundle_absent`, `bundle_unreadable`, `bundle_malformed_after_valid`, and
-exactly one warning per bad bundle), with temporary bundles, never the real contract path.
+**Invariant.** With ca-certs, the trust store is exactly the compiled anchors minus denied ones, and a
+broken store trusts nothing. Without ca-certs, it is upstream's keychain roots. An explicit
+`trust_store` replaces the process's trust, so one with no compiled trust vetoes nothing. Strict DER is
+enforced on server certificates only when compiled trust is in use. Held by `tests/trust-std-test.sh`
+(host-agnostic loader and veto cases, driving the real `tls.Client.init` through an in-memory flight),
+`tests/trust-test.sh` (macOS rescan cases) and `tests/trust-consumer-test.sh` (ca-certs' shared table).
 
-**Gap: keychain distrust.** Upstream reads the keychain files' certificates and ignores their trust
-settings, so a root an administrator has marked distrusted is still trusted, and the union adds a
-second way in: a bundle root the keychain distrusts is trusted too. Neither is handled here. Exit:
-align with golang's trust invariants in a trust-policy brainstorm.
-
-**Reconsider** at that brainstorm, when the family stops targeting 10.9 (a current macOS's keychain
-roots stay updated), or if upstream Zig grows a way to add a CA bundle to the system scan (an
-environment variable or option), which would replace the fixed path.
+**Reconsider** when the family stops targeting 10.9, when ca-certs changes its store format, or if
+upstream Zig grows its own trust-policy hook.
 
 ## 0006-macos-keychain-sparse-records.patch
 
@@ -312,6 +333,8 @@ deleted ones (unaligned). The new `pub fn addKeychain(cb, gpa, bytes, now_sec) !
 can hand it a crafted keychain.
 - Like 0005, it applies on every macOS host and target: it fixes the runtime trust store, not a
   10.9 target behaviour.
+- The keychain scan runs only without ca-certs (`.upstream` trust); with it, the compiled anchors replace
+  the keychains.
 
 **Why.** `record_count` counts the records present, but the offset list has a slot for every record
 number, deleted ones included. Upstream therefore sees only the records among the first
@@ -407,3 +430,37 @@ every other step get the host's libc. Without it, nothing changes.
 
 **Reconsider** when `zig build --libc` stops reaching the configurer upstream, or the arm64 zig no
 longer needs the 11.3 SDK as its libc.
+
+## 0010-tls-client-mavergreen-veto.patch
+
+**What.** `std.crypto.tls.Client` vetoes the server's certificates against the trust store's deny list.
+`Options.trust_store: ?*const Certificate.Bundle` names the store explicitly; `error.CertificateDenied`
+(denied) and `error.TrustStoreBroken` (store-broken) are new, both distinct from
+`TlsCertificateNotVerified` (untrusted). Denied beats untrusted.
+- **Store order.** `.no_verification` vetoes nothing. Else `options.trust_store`; else a `.bundle` that was
+  loaded from a trust store; else, on macOS, the process's trust, loaded per handshake. Off macOS nothing
+  changes unless the caller loads compiled trust or passes `trust_store`.
+- **Pre-pass.** Before any certificate is parsed or verified, every certificate in each Certificate
+  message is hashed and checked, including ones outside the verified path (a denied certificate sent after
+  the one that reached the anchor, or one unrelated to the path) and ones in a chain that would fail
+  anyway (host mismatch, broken link). This is the family rule proposed as shared row
+  `058-denied-extra-cert-outside-path`.
+- **Anchor check.** The anchor the chain reaches is hashed too (`Bundle.verifyAnchor`), so a chain that
+  reaches a denied root is denied even though `chain.pem` never carries the root.
+- **Strict DER.** In a `.compiled` store the pre-pass also refuses a certificate that is not strictly
+  encoded, since a denied certificate re-encoded would hash differently yet verify the same. An
+  `.upstream` store behaves exactly as upstream.
+- **`.self_signed`.** That union field carries no allocator or `Io`, so the per-handshake process-trust
+  load uses `std.heap.page_allocator` and `std.Io.Threaded.global_single_threaded`. Putting a payload on
+  the field would break every caller that names it.
+
+**Why.** The trust table's verdict is denied, untrusted or broken, and a client that only checks the
+verified path misses a denied certificate that verification never reaches.
+
+**Invariant.** Denied and store-broken are reported as their own errors; a caller-built bundle on macOS
+still gets the veto, and a broken store still refuses it. Held by `tests/trust-std-test.sh` (including
+`caller_bundle_anchor_vetoed`, `denied_after_anchor_point`, `denied_extra_cert_outside_path`,
+`denied_beats_host_mismatch`) and `tests/trust-consumer-test.sh`.
+
+**Reconsider** when shared row 058 lands in ca-certs' table (it is then picked up with no change), or
+when upstream Zig's TLS client takes a trust policy.
