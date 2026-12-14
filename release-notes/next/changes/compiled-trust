@@ -1,0 +1,1 @@
+On macOS, Zig's HTTPS now trusts what ca-certs compiles from your keychains and its bundle, and refuses any certificate ca-certs denies.

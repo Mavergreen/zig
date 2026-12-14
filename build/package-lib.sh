@@ -4,7 +4,9 @@
 #          and records dist/build-info-<variant>.txt. variant_requires VARIANT prints the products its pkg requires.
 # spec: PORT.md 0002-macos-x86_64-pinned-sdk.patch -- both trees link SDKs to ../sdk10-9/SDKs and every 10.9 target
 #       compiles against that SDK, so each preinstall refuses a volume without sdk10-9
-variant_requires() { case "$1" in native|cross) echo sdk10-9 ;; esac; }
+# spec: PORT.md 0005-macos-trust-ca-certs-compiled.patch -- Zig's TLS on macOS trusts what ca-certs compiles, so
+#       each preinstall also refuses a volume without ca-certs
+variant_requires() { case "$1" in native|cross) echo sdk10-9 ca-certs ;; esac; }
 package_variant() {
   v="$1"
   ZIG_VARIANT="$v"; export ZIG_VARIANT

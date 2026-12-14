@@ -159,6 +159,13 @@ jobs:
       - name: Record the pre-package tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
       - uses: actions/download-artifact@v8
+        with: { name: host-zig, path: "${{ runner.temp }}/host-zig-in" }
+      - name: Unpack build-host's zig, which the host-agnostic trust-std-test runs
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/host-zig"
+          tar -xf "$RUNNER_TEMP/host-zig-in/host-zig.tar" -C "$RUNNER_TEMP/host-zig"
+      - uses: actions/download-artifact@v8
         with: { pattern: stage-*, merge-multiple: true, path: "${{ runner.temp }}/in" }
       - name: Put both stages where packaging looks for them
         run: |
@@ -176,8 +183,9 @@ jobs:
           sh build/package-cross-pkg.sh
       # spec: shipyard, 2026-12-08 -- what modern-smoke needs and no Mac does is proven here first (layout-test),
       #       and --strict-host fails a host-agnostic test that skips rather than letting it pass unrun
+      # spec: PORT.md 0005 -- trust-std-test.sh skips without a zig, so collect runs the tests with build-host's zig
       - name: Tests
-        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
+        run: ZIG="$RUNNER_TEMP/host-zig/bin/zig" sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
       - name: Ingredient pins are well declared
         run: sh "$SHIPYARD_SCRIPTS/check-ingredient-pins.sh"
       - name: Release notes
@@ -238,7 +246,7 @@ jobs:
     needs: [version-check, collect]
     if: needs.version-check.outputs.publish == 'yes'
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, persist-credentials: false }
@@ -247,13 +255,16 @@ jobs:
         run: printf '%s\n' "${{ needs.version-check.outputs.version }}" > VERSION
       - uses: actions/download-artifact@v8
         with: { name: mavergreen-zig, path: dist }
-      - name: Install the pinned Longboat and the sdk10-9 that zig-cross requires
+      - name: Install the pinned Longboat, the sdk10-9 and the pinned ca-certs that zig-cross requires
         run: |
           set -eu
           lb="$(tr -d '[:space:]' < components/longboat/version)"
           p="$(sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" longboat "$lb" "longboat-$lb.pkg" "$RUNNER_TEMP/deps")"
           sudo installer -pkg "$p" -target /
           sudo /usr/local/mavergreen/longboat/bin/longboat sdk install 10.9
+          ca="$(tr -d '[:space:]' < components/ca-certs/version)"
+          ca_pkg="$(sh "$SHIPYARD_SCRIPTS/fetch-release-pkg.sh" ca-certs "$ca" "ca-certs-$ca.pkg" "$RUNNER_TEMP/deps")"
+          sudo installer -pkg "$ca_pkg" -target /
       - name: Install the run's own zig-cross pkg
         env:
           ZIG_FULL_VERSION: ${{ needs.version-check.outputs.version }}
@@ -264,6 +275,12 @@ jobs:
         run: |
           s=0; SMOKE_NO_SKIP=1 sh tests/smoke-cross.sh "$ZIG_FULL_VERSION" || s=$?
           [ "$s" -eq 0 ] || { echo "::error::tests/smoke-cross.sh exited $s (77, a skip, is a failure here)"; exit 1; }
+      - name: ca-certs' consumer table against the installed arm64 zig (77, a skip, is a failure here)
+        run: |
+          set -eu
+          REPO_ROOT="$PWD"; . build/versions.sh
+          s=0; ZIG="$CROSS_PREFIX/bin/zig" sh tests/trust-consumer-test.sh || s=$?
+          [ "$s" -eq 0 ] || { echo "::error::tests/trust-consumer-test.sh exited $s (77, a skip, is a failure here)"; exit 1; }
       - name: The repo's tests, with the installed arm64 zig
         run: |
           set -eu
@@ -313,13 +330,13 @@ jobs:
             for p in deps/longboat-*.pkg; do sudo installer -pkg "$p" -target / || exit 1; done
             sudo /usr/local/mavergreen/longboat/bin/longboat sdk install 10.9 || exit 1
             sudo installer -pkg "deps/mavericks-clang-22-native-$(tr -d '[:space:]' < components/clang/version).pkg" -target / || exit 1
+            sudo installer -pkg "deps/ca-certs-$(tr -d '[:space:]' < components/ca-certs/version).pkg" -target / || exit 1
             sudo installer -pkg "dist/zig-$ZIG_FULL_VERSION.pkg" -target / || exit 1
             export SHIPYARD_SCRIPTS="$PWD/.shipyard-scripts"
-            s=0; ZIG_SMOKE_CA_CERTS=absent SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" || s=$?
+            s=0; ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" || s=$?
             [ "$s" -eq 0 ] || { echo "tests/smoke-native.sh exited $s (77, a skip, is a failure here)"; exit 1; }
-            sudo installer -pkg "deps/ca-certs-$(tr -d '[:space:]' < components/ca-certs/version).pkg" -target / || exit 1
-            s=0; ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "$ZIG_FULL_VERSION" manifest_version fetch_project || s=$?
-            [ "$s" -eq 0 ] || { echo "tests/smoke-native.sh with ca-certs exited $s (77, a skip, is a failure here)"; exit 1; }
+            s=0; ZIG=/usr/local/mavergreen/zig/bin/zig sh tests/trust-consumer-test.sh || s=$?
+            [ "$s" -eq 0 ] || { echo "tests/trust-consumer-test.sh exited $s (77, a skip, is a failure here)"; exit 1; }
             rm -rf compat-matrix && sh tests/compat-matrix.sh /usr/local/mavergreen/zig/bin/zig compat-matrix || exit 1
             limit=120; ran=0; failed=0
             for b in "$PWD"/compat-matrix/*; do
