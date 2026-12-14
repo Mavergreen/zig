@@ -1,0 +1,38 @@
+#!/bin/sh
+# platform: host-agnostic
+#   usage: ZIG=<zig> [ZIG_LIB_DIR=<lib>] trust-std-test.sh
+#          Runs zig test tests/fixtures/trust_std_test.zig, which drives std's TLS client through the in-memory
+#          flight in trust_flight.zig with the case certificates in trust-certs/ and trust-extra/. ZIG_LIB_DIR,
+#          when set, is passed as --zig-lib-dir (a patched std on a host with no Mavergreen zig). Copies the
+#          host's OS CA bundle beside the test as os-bundle.pem when one exists. Every test in TESTS must
+#          pass; offmac_* tests may skip on Darwin and nowhere else. SKIP (77) when ZIG is unset.
+set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -n "${ZIG:-}" ] || { echo "SKIP trust-std-test: ZIG names no zig"; exit 77; }
+T="$(mktemp -d "${TMPDIR:-/tmp}/trust-std-test.XXXXXX")"; trap 'rm -rf "$T"' EXIT
+ZIG_GLOBAL_CACHE_DIR="$T/gcache"; ZIG_LOCAL_CACHE_DIR="$T/lcache"; export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
+cp "$HERE/fixtures/trust_std_test.zig" "$HERE/fixtures/trust_flight.zig" "$T/"
+cp -R "$HERE/fixtures/trust-certs" "$HERE/fixtures/trust-extra" "$T/"
+for b in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+  if [ -f "$b" ]; then cp "$b" "$T/os-bundle.pem"; break; fi
+done
+
+TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_untrusted"
+rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
+fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
+[ "$rc" -eq 0 ] || fail "zig test exited $rc"
+grep -Eq '^(All [0-9]+ tests passed\.|[0-9]+ passed; [0-9]+ skipped; 0 failed\.)$' "$T/out" || fail "no summary with zero failed"
+status() { # name: the runner's verdict on it, which may follow output the test wrote after "<name>..."
+  awk -v m=".test.$1..." '
+    !found { i = index($0, m); if (i) { found = 1; r = substr($0, i + length(m)); if (r ~ /^(OK|SKIP|FAIL)/) { print r; exit } } next }
+    /^(OK|SKIP|FAIL \()/ { print; exit }' "$T/out"
+}
+for t in $TESTS; do
+  s="$(status "$t")"
+  case "$s:$t:$(uname -s)" in
+    OK:*) echo "ok $t" ;;
+    SKIP:offmac_*:Darwin) echo "skip $t (Darwin)" ;;
+    *) fail "$t must pass (got '${s:-not run}')" ;;
+  esac
+done
+echo "OK trust-std-test"
