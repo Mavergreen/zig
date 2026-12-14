@@ -9,6 +9,8 @@ const r1_pem = @embedFile("trust-certs/r1.pem");
 const r2_pem = @embedFile("trust-certs/r2.pem");
 const i1_pem = @embedFile("trust-certs/i1.pem");
 const leaf_r1_pem = @embedFile("trust-certs/leaf-r1.pem");
+const leaf_r2_pem = @embedFile("trust-certs/leaf-r2.pem");
+const leaf_i1_pem = @embedFile("trust-certs/leaf-i1.pem");
 const shadow_a_pem = @embedFile("trust-extra/shadow-a.pem");
 const shadow_b_pem = @embedFile("trust-extra/shadow-b.pem");
 const leaf_shadow_a_pem = @embedFile("trust-extra/leaf-shadow-a.pem");
@@ -689,4 +691,136 @@ test "build_dir_unreadable_is_broken" {
     try layout.chmod("parent/trust/system/store", 0o000);
     defer layout.chmod("parent/trust/system/store", 0o755) catch {};
     try layout.expectBroken("parent/trust", "parent/trust/system/current/format", "unreadable (AccessDenied)");
+}
+
+// The veto in tls.Client: every certificate the server sends is checked against the deny list before
+// anything else, the anchor reached is checked too, and a broken store refuses. "Compiled" means a
+// bundle from loadCompiledTrust.
+
+/// The handshake's verdict on the chain of certificates in `chain_pem`.
+fn verdictOf(chain_pem: []const u8, host_name: ?[]const u8, ca: flight.CaMode, trust_store: ?*const Bundle) !flight.Verdict {
+    const gpa = testing.allocator;
+    const chain = try flight.derChainFromPem(gpa, chain_pem);
+    defer flight.freeChain(gpa, chain);
+    return flight.verifyChain(gpa, testing.io, chain, host_name, ca, trust_store);
+}
+
+fn sha1Line(pem: []const u8) ![5 + 40]u8 {
+    return ("sha1 ".* ++ try hexDigest(std.crypto.hash.Sha1, pem));
+}
+
+/// A broken store in `cb`, its one line asserted.
+fn loadBroken(cb: *Bundle) !void {
+    try expectBrokenInto(cb, .{ .format = "mavergreen-trust 2\n", .keychain = r1_pem }, null, "format", "unknown format");
+}
+
+test "denied_leaf_sha256" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(leaf_r1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "denied_intermediate_sha1" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha1Line(i1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "denied_after_anchor_point" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(i1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "denied_extra_cert_outside_path" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(leaf_r2_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem ++ leaf_r2_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "denied_beats_untrusted" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(leaf_r2_pem);
+    try loadStore(&cb, .{ .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r2_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "denied_beats_host_mismatch" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(i1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem, "other.test", .{ .bundle = &cb }, null));
+}
+
+test "broken_store_refuses_bundle" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try loadBroken(&cb);
+    try testing.expectEqual(flight.Verdict.store_broken, try verdictOf(leaf_r1_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "caller_bundle_anchor_vetoed" {
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    const deny = try sha256Line(r1_pem);
+    try loadStore(&store, .{ .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, &store));
+}
+
+test "caller_bundle_refused_by_broken_store" {
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    try loadBroken(&store);
+    try testing.expectEqual(flight.Verdict.store_broken, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, &store));
+}
+
+test "self_signed_pin_denied" {
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    const deny = try sha256Line(leaf_r1_pem);
+    try loadStore(&store, .{ .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, host, .self_signed, &store));
+}
+
+test "self_signed_accepts_undenied" {
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    try loadStore(&store, .{});
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(r1_pem, null, .self_signed, &store));
+}
+
+test "self_signed_refused_by_broken_store" {
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    try loadBroken(&store);
+    try testing.expectEqual(flight.Verdict.store_broken, try verdictOf(r1_pem, null, .self_signed, &store));
+}
+
+test "no_verification_unchanged" {
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    const deny = try sha256Line(leaf_r1_pem);
+    try loadStore(&store, .{ .deny = &deny });
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, host, .no_verification, &store));
+}
+
+test "offmac_caller_bundle_upstream" {
+    if (@import("builtin").os.tag.isDarwin()) return error.SkipZigTest;
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, host, .{ .bundle = &caller }, null));
 }

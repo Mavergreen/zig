@@ -194,7 +194,7 @@
  
      const keychain_paths = [2][]const u8{
          "/System/Library/Keychains/SystemRootCertificates.keychain",
-@@ -32,6 +43,30 @@
+@@ -32,6 +43,34 @@
      }
  
      cb.bytes.shrinkAndFree(gpa, cb.bytes.items.len);
@@ -215,9 +215,13 @@
 +    }
 +}
 +
++/// Set once the process has said that ca-certs is not installed.
++var reported_missing: std.atomic.Value(bool) = .init(false);
++
 +/// Writes `zig: ca-certs is not installed (no <trust_root>); trusting as upstream Zig does` to
-+/// stderr in one write.
++/// stderr in one write, at most once per process: every handshake may load the process's trust.
 +fn reportMissing(io: Io, trust_root: []const u8) void {
++    if (reported_missing.swap(true, .monotonic)) return;
 +    var buf: [Io.Dir.max_path_bytes + 128]u8 = undefined;
 +    const line = std.fmt.bufPrint(&buf, "zig: ca-certs is not installed (no {s}); trusting as upstream Zig does\n", .{trust_root}) catch
 +        "zig: ca-certs is not installed; trusting as upstream Zig does\n";

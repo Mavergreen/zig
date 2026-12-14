@@ -50,7 +50,7 @@ pub fn freeChain(gpa: Allocator, chain: [][]u8) void {
 }
 
 /// Runs the handshake against `chain`; `host == null` means no host verification. `trust_store` is
-/// passed as `Options.trust_store` when std has that field.
+/// passed as `Options.trust_store`.
 pub fn verifyChain(
     gpa: Allocator,
     io: std.Io,
@@ -66,7 +66,7 @@ pub fn verifyChain(
     const entropy: [Client.Options.entropy_len]u8 = @splat(0x42);
     var lock: std.Io.RwLock = .init;
 
-    var options: Client.Options = .{
+    const options: Client.Options = .{
         .host = if (host) |h| .{ .explicit = h } else .no_verification,
         .ca = switch (ca) {
             .no_verification => .no_verification,
@@ -77,8 +77,8 @@ pub fn verifyChain(
         .read_buffer = &.{},
         .entropy = &entropy,
         .realtime_now = std.Io.Clock.real.now(io),
+        .trust_store = trust_store,
     };
-    if (@hasField(Client.Options, "trust_store")) options.trust_store = trust_store;
 
     _ = Client.init(&input, &discarding.writer, options) catch |err| {
         const name = @errorName(err);

@@ -51,6 +51,15 @@ test "mac_rescan_at_absent_root" {
     try testing.expect(cb.map.count() > 0);
 }
 
+test "mac_rescan_at_absent_root_again" {
+    var root: Root = .init();
+    defer root.deinit();
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try root.rescan(&cb);
+    try testing.expectEqual(Bundle.Trust.upstream, cb.trust);
+}
+
 test "mac_rescan_at_present_root" {
     var root: Root = .init();
     defer root.deinit();
