@@ -447,19 +447,23 @@ longer needs the 11.3 SDK as its libc.
 - **Store order.** `.no_verification` vetoes nothing. Else `options.trust_store`; else a `.bundle` that was
   loaded from a trust store; else, on macOS, the process's trust, loaded per handshake. Off macOS nothing
   changes unless the caller loads compiled trust or passes `trust_store`.
-- **Pre-pass.** Before any certificate is parsed or verified, every certificate in each Certificate
-  message is hashed and checked, including ones outside the verified path (a denied certificate sent after
-  the one that reached the anchor, or one unrelated to the path) and ones in a chain that would fail
-  anyway (host mismatch, broken link). This is the family rule proposed as shared row
-  `058-denied-extra-cert-outside-path`.
+- **The built chain.** The veto covers the chain std's walk builds, and the anchor it reaches (CONSUMER.md
+  rule 5): from the leaf, each certificate verified against the next, up to the one an anchor verifies (for
+  `.self_signed`, the leaf itself). Each is hashed and checked before it is parsed. Certificates after
+  the point where trust is established, and every certificate in a later Certificate message, are
+  extras: they pass no trust, and a denied or malformed one is ignored, as upstream ignores it.
+- **Denied beats untrusted.** A host mismatch is deferred until the chain is walked, so a denied
+  intermediate still makes a chain to the wrong host denied. When the walk fails, the certificates it got
+  through and the one it failed on have been checked, and so has the anchor it would have reached (an
+  expired leaf under a denied root is denied).
 - **Anchor check.** The anchor the chain reaches is hashed too (`Bundle.verifyAnchor`), so a chain that
   reaches a denied root is denied even though `chain.pem` never carries the root. The anchor is also
   hashed in the canonical form openssl's `X509_digest` sees (minimal length headers on its outer
   SEQUENCE, signatureAlgorithm and signature, its tbsCertificate verbatim), so a denied root re-encoded in
   a caller's bundle is still denied.
-- **Strict DER.** In a `.compiled` store the pre-pass also refuses a certificate that is not strictly
-  encoded (`TlsCertificateNotVerified`), since a denied certificate re-encoded would hash differently yet
-  verify the same. An
+- **Strict DER.** With a `.compiled` store, a chain certificate that is not strictly encoded is refused
+  (`TlsCertificateNotVerified`), since a denied certificate re-encoded would hash differently yet verify
+  the same. The reached anchor gets the canonical hash instead, so a caller's BER root still works. An
   `.upstream` store behaves exactly as upstream.
 - **`.self_signed`.** That union field carries no allocator or `Io`, so the per-handshake process-trust
   load uses `std.heap.page_allocator` and `std.Io.Threaded.global_single_threaded`. Putting a payload on
@@ -469,13 +473,14 @@ longer needs the 11.3 SDK as its libc.
   `Options` gains `trust_store`, on Linux too: user code with an exhaustive `switch` on `InitError` must
   handle the new errors.
 
-**Why.** The trust table's verdict is denied, untrusted or broken, and a client that only checks the
-verified path misses a denied certificate that verification never reaches.
+**Why.** The trust table's verdict is denied, untrusted or broken, and denied must win even when the chain
+fails for another reason. Extras are not vetoed: they pass no trust, 10.9's own trust evaluation ignores
+them, and servers still send stale cross-certificates.
 
 **Invariant.** Denied and store-broken are reported as their own errors; a caller-built bundle on macOS
 still gets the veto, and a broken store still refuses it. Held by `tests/trust-std-test.sh` (including
-`caller_bundle_anchor_vetoed`, `denied_after_anchor_point`, `denied_extra_cert_outside_path`,
-`denied_beats_host_mismatch`) and `tests/trust-consumer-test.sh`.
+`caller_bundle_anchor_vetoed`, `denied_intermediate_in_chain_denied`,
+`denied_extra_after_anchor_point_accepted`, `malformed_extra_accepted`, `denied_beats_host_mismatch`) and
+`tests/trust-consumer-test.sh`.
 
-**Reconsider** when shared row 058 lands in ca-certs' table (it is then picked up with no change), or
-when upstream Zig's TLS client takes a trust policy.
+**Reconsider** if the family rule changes again, or when upstream Zig's TLS client takes a trust policy.

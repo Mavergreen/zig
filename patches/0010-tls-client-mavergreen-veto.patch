@@ -22,7 +22,7 @@
      TlsCertificateNotVerified,
      TlsBadSignatureScheme,
      TlsBadRsaSignatureBitCount,
-@@ -599,10 +607,18 @@
+@@ -599,10 +607,25 @@
                      .certificate => cert: {
                          if (cipher_state == .application) return error.TlsUnexpectedMessage;
                          switch (handshake_state) {
@@ -31,30 +31,110 @@
 +                            .certificate, .trust_chain_established => {},
                              else => return error.TlsUnexpectedMessage,
                          }
++                        if (handshake_state == .trust_chain_established) break :cert;
++                        // The deny list and strict DER apply to the chain this walk builds, and the
++                        // anchor it reaches, with a compiled store; certificates after the one trust
++                        // is established on are extras, ignored. A verification failure is deferred
++                        // until the chain is walked, so that a denied certificate on it wins.
 +                        var process_trust: Certificate.Bundle = .empty;
 +                        const process_trust_gpa = switch (options.ca) {
 +                            .bundle => |ca| ca.gpa,
 +                            else => std.heap.page_allocator,
 +                        };
 +                        defer process_trust.deinit(process_trust_gpa);
-+                        const veto = try vetoStore(&options, &process_trust, process_trust_gpa);
-+                        if (veto) |store| try vetoCertificates(&options, store, hsd, tls_version);
-+                        if (handshake_state == .trust_chain_established) break :cert;
++                        const veto: ?*const Certificate.Bundle = if (try vetoStore(&options, &process_trust, process_trust_gpa)) |store|
++                            try compiledVeto(&options, store)
++                        else
++                            null;
++                        var deferred: ?InitError = null;
                          switch (handshake_cipher) {
                              inline else => |*p| p.transcript_hash.update(wrapped_handshake),
                          }
-@@ -664,7 +680,9 @@
+@@ -632,23 +655,31 @@
+                                 _ = all_extd;
+                             }
+ 
++                            if (veto) |store| {
++                                if (!try vetoChainCertificate(&options, store, certd.rest()))
++                                    deferred = deferred orelse error.TlsCertificateNotVerified;
++                            }
++
+                             const subject_cert: Certificate = .{
+                                 .buffer = certd.buf,
+                                 .index = @intCast(certd.idx),
+                             };
+-                            const subject = try subject_cert.parse();
++                            const subject = subject_cert.parse() catch |err| return deferred orelse err;
+                             if (cert_index == 0) {
+                                 // Verify the host on the first certificate.
+                                 switch (options.host) {
+                                     .no_verification => {},
+-                                    .explicit => try subject.verifyHostName(host),
++                                    .explicit => subject.verifyHostName(host) catch |err| {
++                                        if (veto == null) return err;
++                                        deferred = deferred orelse err;
++                                    },
+                                 }
+ 
+                                 // Keep track of the public key for the
+                                 // certificate_verify message later.
+-                                try main_cert_pub_key.init(subject.pub_key_algo, subject.pubKey());
++                                main_cert_pub_key.init(subject.pub_key_algo, subject.pubKey()) catch |err| return deferred orelse err;
+                             } else {
+-                                try prev_cert.verify(subject, now_sec);
++                                prev_cert.verify(subject, now_sec) catch |err| return deferred orelse err;
+                             }
+ 
+                             switch (options.ca) {
+@@ -657,26 +688,44 @@
+                                     break :cert;
+                                 },
+                                 .self_signed => {
+-                                    try subject.verify(subject, now_sec);
++                                    subject.verify(subject, now_sec) catch |err| return deferred orelse err;
++                                    if (deferred) |err| return err;
+                                     handshake_state = .trust_chain_established;
+                                     break :cert;
+                                 },
                                  .bundle => |ca| if (verify: {
                                      try ca.lock.lockShared(ca.io);
                                      defer ca.lock.unlockShared(ca.io);
 -                                    break :verify ca.bundle.verify(subject, now_sec);
-+                                    const anchor = ca.bundle.verifyAnchor(subject, now_sec) catch |err| break :verify err;
++                                    const anchor = ca.bundle.verifyAnchor(subject, now_sec) catch |err| {
++                                        // The anchor the chain would have reached, had the subject
++                                        // verified (an expired leaf, say): denied beats untrusted.
++                                        const would_reach = if (err == error.CertificateIssuerNotFound) null else ca.bundle.find(subject.issuer());
++                                        if (veto) |store| {
++                                            if (would_reach) |index| {
++                                                const element = Certificate.der.Element.parse(ca.bundle.bytes.items, index) catch unreachable;
++                                                if (store.isDeniedAnchor(ca.bundle.bytes.items[index..element.slice.end]))
++                                                    break :verify error.CertificateDenied;
++                                            }
++                                        }
++                                        break :verify err;
++                                    };
 +                                    const denied = if (veto) |store| store.isDeniedAnchor(anchor) else false;
 +                                    break :verify if (denied) error.CertificateDenied else {};
                                  }) {
++                                    if (deferred) |err| return err;
                                      handshake_state = .trust_chain_established;
                                      break :cert;
-@@ -1603,6 +1621,77 @@
+                                 } else |err| switch (err) {
+                                     error.CertificateIssuerNotFound => {},
+-                                    else => |e| return e,
++                                    error.CertificateDenied => |e| return e,
++                                    else => |e| return deferred orelse e,
+                                 },
+                             }
+ 
+                             prev_cert = subject;
+                             cert_index += 1;
+                         }
++                        if (deferred) |err| return err;
+ 
+                         if (Certificate.Chain != void) {
+                             certs_decoder = certs;
+@@ -1603,6 +1652,67 @@
      }
  };
  
@@ -88,45 +168,35 @@
 +    return process_trust;
 +}
 +
-+/// Refuses a Certificate message when `store` is broken (`error.TrustStoreBroken`), when it denies
-+/// any certificate in it (`error.CertificateDenied`), or else when any is not strictly encoded
-+/// (`error.TlsCertificateNotVerified`): a denied certificate re-encoded, with a trailing byte, say,
-+/// would hash differently yet verify the same. Runs before any certificate is parsed, on every
-+/// Certificate message, even one after trust is established. Only a `.compiled` store vetoes.
-+fn vetoCertificates(options: *const Options, store: *const Certificate.Bundle, message: tls.Decoder, tls_version: tls.ProtocolVersion) !void {
++/// `store` when it is compiled trust, whose deny list and strict DER apply to this handshake's
++/// chain; null when it is not (`.upstream` or `.unset`: upstream's behaviour, unchanged);
++/// `error.TrustStoreBroken` when it is broken.
++fn compiledVeto(options: *const Options, store: *const Certificate.Bundle) !?*const Certificate.Bundle {
 +    const shared = switch (options.ca) {
 +        .bundle => |ca| store == ca.bundle,
 +        else => false,
 +    };
 +    if (shared) try options.ca.bundle.lock.lockShared(options.ca.bundle.io);
 +    defer if (shared) options.ca.bundle.lock.unlockShared(options.ca.bundle.io);
-+    switch (store.trust) {
-+        .broken => return error.TrustStoreBroken,
-+        .compiled => {},
-+        // Without ca-certs' compiled trust there is no deny list: upstream's behaviour, unchanged.
-+        .unset, .upstream => return,
-+    }
-+    var hsd = message;
-+    if (tls_version == .tls_1_3) {
-+        try hsd.ensure(1);
-+        _ = try hsd.sub(hsd.decode(u8));
-+    }
-+    try hsd.ensure(3);
-+    var certs = try hsd.sub(hsd.decode(u24));
-+    var strict = true;
-+    while (!certs.eof()) {
-+        try certs.ensure(3);
-+        const cert_size = certs.decode(u24);
-+        const certd = try certs.sub(cert_size);
-+        const der_bytes = certd.rest();
-+        if (store.isDenied(der_bytes)) return error.CertificateDenied;
-+        strict = strict and Certificate.Bundle.isStrictCertificate(der_bytes);
-+        if (tls_version == .tls_1_3) {
-+            try certs.ensure(2);
-+            _ = try certs.sub(certs.decode(u16));
-+        }
-+    }
-+    if (!strict) return error.TlsCertificateNotVerified;
++    return switch (store.trust) {
++        .broken => error.TrustStoreBroken,
++        .compiled => store,
++        .unset, .upstream => null,
++    };
++}
++
++/// For a certificate on the chain, before it is parsed: `error.CertificateDenied` when `store`
++/// denies it, else whether it is strictly encoded. One that is not would be refused: a denied
++/// certificate re-encoded (a trailing byte, say) hashes differently yet verifies the same.
++fn vetoChainCertificate(options: *const Options, store: *const Certificate.Bundle, der_bytes: []const u8) !bool {
++    const shared = switch (options.ca) {
++        .bundle => |ca| store == ca.bundle,
++        else => false,
++    };
++    if (shared) try options.ca.bundle.lock.lockShared(options.ca.bundle.io);
++    defer if (shared) options.ca.bundle.lock.unlockShared(options.ca.bundle.io);
++    if (store.isDenied(der_bytes)) return error.CertificateDenied;
++    return Certificate.Bundle.isStrictCertificate(der_bytes);
 +}
 +
  fn tryDownloadRootCert(chain: *Certificate.Chain, options: *const Options) !void {

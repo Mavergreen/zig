@@ -31,16 +31,17 @@ TESTS="flight_calibrates bundle_root_accepts no_anchor_untrusted host_mismatch_u
   uid_dangling_current_is_broken absent_root root_parent_is_file_absent root_is_file_broken
   system_current_missing_broken root_unreadable_is_broken root_parent_unreadable_is_broken
   uid_dir_unreadable_is_broken build_dir_unreadable_is_broken denied_leaf_sha256 denied_intermediate_sha1
-  denied_after_anchor_point denied_extra_cert_outside_path denied_beats_untrusted denied_beats_host_mismatch
+  denied_extra_after_anchor_point_accepted denied_extra_cert_outside_path_accepted denied_beats_untrusted denied_beats_host_mismatch
   broken_store_refuses_bundle caller_bundle_anchor_vetoed caller_bundle_refused_by_broken_store
   self_signed_pin_denied self_signed_accepts_undenied self_signed_refused_by_broken_store
   no_verification_unchanged offmac_caller_bundle_upstream denied_leaf_trailing_byte
   denied_intermediate_long_form_length denied_leaf_outer_sigalg_mismatch undenied_leaf_trailing_byte_refused
   upstream_store_trailing_byte_upstream_verdict strict_control_accepts long_form_length_anchor_skipped outer_sigalg_mismatch_anchor_skipped
   long_form_length_denied_anchor_denied
-  denied_in_second_certificate_message format_2_accepted format_3_broken tbs_line_in_format_1_broken
+  denied_in_second_certificate_message_ignored format_2_accepted format_3_broken tbs_line_in_format_1_broken
   tbs_lines_malformed_in_format_2 tbs_deny_refuses_reencoded_leaf tbs_deny_filters_anchor_at_load
-  format_1_store_unchanged caller_bundle_reencoded_anchor_denied expired_leaf_under_unsent_denied_root_denied"
+  format_1_store_unchanged caller_bundle_reencoded_anchor_denied expired_leaf_under_unsent_denied_root_denied
+  malformed_extra_accepted denied_intermediate_in_chain_denied expired_leaf_under_caller_denied_anchor_denied"
 rc=0; (cd "$T" && "$ZIG" test ${ZIG_LIB_DIR:+--zig-lib-dir "$ZIG_LIB_DIR"} trust_std_test.zig) >"$T/out" 2>&1 || rc=$?
 fail() { cat "$T/out"; echo "FAIL trust-std-test: $1"; exit 1; }
 [ "$rc" -eq 0 ] || fail "zig test exited $rc"

@@ -702,8 +702,8 @@ test "build_dir_unreadable_is_broken" {
     try layout.expectBroken("parent/trust", "parent/trust/system/current/format", "unreadable (AccessDenied)");
 }
 
-// The veto in tls.Client: every certificate the server sends is checked against the deny list before
-// anything else, the anchor reached is checked too, and a broken store refuses. "Compiled" means a
+// The veto in tls.Client: every certificate on the chain the client builds is checked against the
+// deny list before it is parsed, the anchor reached is checked too, and a broken store refuses. "Compiled" means a
 // bundle from loadCompiledTrust.
 
 /// The handshake's verdict on the chain of certificates in `chain_pem`.
@@ -739,20 +739,57 @@ test "denied_intermediate_sha1" {
     try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
 }
 
-test "denied_after_anchor_point" {
+// The veto covers the chain the client builds and the anchor it reaches (CONSUMER.md rule 5). A
+// certificate the server sends after the one an anchor verifies is an extra: it passes no trust,
+// and a denied or malformed one is ignored, as upstream ignores it.
+
+test "denied_extra_after_anchor_point_accepted" {
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     const deny = try sha256Line(i1_pem);
     try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
-    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem ++ i1_pem, host, .{ .bundle = &cb }, null));
 }
 
-test "denied_extra_cert_outside_path" {
+test "denied_extra_cert_outside_path_accepted" {
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     const deny = try sha256Line(leaf_r2_pem);
     try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
-    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem ++ leaf_r2_pem, host, .{ .bundle = &cb }, null));
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem ++ leaf_r2_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "malformed_extra_accepted" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    try loadStore(&cb, .{ .keychain = r1_pem });
+    const leaf = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    const extra = try withTrailingByte(leaf_r2_pem);
+    defer testing.allocator.free(extra);
+    try testing.expectEqual(flight.Verdict.accept, try verdictOfDer(&.{ leaf, extra }, .{ .bundle = &cb }));
+}
+
+test "denied_intermediate_in_chain_denied" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = try sha256Line(i1_pem);
+    try loadStore(&cb, .{ .keychain = r1_pem, .deny = &deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_i1_pem ++ i1_pem ++ leaf_r2_pem, host, .{ .bundle = &cb }, null));
+}
+
+test "expired_leaf_under_caller_denied_anchor_denied" {
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    var store: Bundle = .empty;
+    defer store.deinit(testing.allocator);
+    const deny = try sha256Line(r1_pem);
+    try loadStore(&store, .{ .deny = &deny });
+    const leaf = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    const after_expiry: std.Io.Timestamp = .{ .nanoseconds = @as(i96, 4102444800 + 86400) * std.time.ns_per_s }; // 2100-01-02
+    const chains: []const []const []const u8 = &.{&.{leaf}};
+    try testing.expectEqual(flight.Verdict.denied, try flight.verifyChainsAt(testing.allocator, testing.io, chains, host, .{ .bundle = &caller }, &store, after_expiry));
 }
 
 test "denied_beats_untrusted" {
@@ -836,7 +873,7 @@ test "offmac_caller_bundle_upstream" {
 
 // A certificate re-encoded without changing what is signed (a trailing byte, a non-minimal length,
 // parameters added to the outer signatureAlgorithm) hashes differently from the one denied. With a
-// veto store, every certificate sent must be strictly encoded, or the chain is refused.
+// compiled store, every certificate on the chain must be strictly encoded, or the chain is refused.
 
 /// The handshake's verdict on `chain`, a list of DER certificates.
 fn verdictOfDer(chain: []const []const u8, ca: flight.CaMode) !flight.Verdict {
@@ -1024,7 +1061,7 @@ test "long_form_length_denied_anchor_denied" {
     try testing.expectEqual(flight.Verdict.denied, try verifyLeafR1(&cb, host));
 }
 
-test "denied_in_second_certificate_message" {
+test "denied_in_second_certificate_message_ignored" {
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     try compiledR1Denying(&cb, leaf_r2_pem);
@@ -1033,7 +1070,7 @@ test "denied_in_second_certificate_message" {
     const second = try derOf(leaf_r2_pem);
     defer testing.allocator.free(second);
     const chains: []const []const []const u8 = &.{ &.{first}, &.{second} };
-    try testing.expectEqual(flight.Verdict.denied, try flight.verifyChains(testing.allocator, testing.io, chains, host, .{ .bundle = &cb }, null));
+    try testing.expectEqual(flight.Verdict.accept, try flight.verifyChains(testing.allocator, testing.io, chains, host, .{ .bundle = &cb }, null));
 }
 
 // Format 2: `tbs-sha256` deny lines, the SHA-256 of the tbsCertificate TLV, which is all the issuer
