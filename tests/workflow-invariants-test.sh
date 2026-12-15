@@ -84,7 +84,7 @@ printf '%s\n' "$ms" | grep -q 'ZIG="\$CROSS_PREFIX/bin/zig" sh "\$SHIPYARD_SCRIP
 vm="$(job on-mavericks)"
 printf '%s\n' "$vm" | grep -q 'uses: Mavergreen/mavericks-vm@v1' || fail "on-mavericks must run in Mavergreen/mavericks-vm@v1"
 printf '%s\n' "$vm" | grep -q 'packages: write' || fail "on-mavericks needs packages: write to cache the mavericks-vm image"
-printf '%s\n' "$vm" | grep -q 'install-products.sh" --fetch-to deps "longboat@$(pin longboat)"' || fail "on-mavericks must fetch the pinned Longboat's closure, whose install.sh provisions sdk10-9, which the zig pkg requires"
+printf '%s\n' "$vm" | grep -q '"longboat@$(pin longboat)"' || fail "on-mavericks must fetch the pinned Longboat's closure, whose install.sh provisions sdk10-9, which the zig pkg requires"
 printf '%s\n' "$vm" | grep -q 'sh deps/install.sh || exit 1' || fail "on-mavericks must install that closure in the guest"
 printf '%s\n' "$vm" | grep -q 'installer -pkg "dist/zig-\$' || fail "on-mavericks must install the run's own zig pkg"
 printf '%s\n' "$vm" | grep -q 'tests/smoke-native.sh "\$' || fail "on-mavericks must run tests/smoke-native.sh with the version it installed"
@@ -92,16 +92,41 @@ printf '%s\n' "$vm" | grep -q 'alarm' || fail "on-mavericks must run each compat
 printf '%s\n' "$vm" | grep -q 'rm -rf compat-matrix' || fail "on-mavericks must build the matrix into a fresh directory"
 printf '%s\n' "$vm" | grep -q 'printf .*ZIG_FULL_VERSION.* > VERSION' \
   || fail "on-mavericks must write VERSION before the guest: with none, build/versions.sh asks version.sh, which asks git, and the 10.9 guest has none"
-printf '%s\n' "$vm" | grep -q -- '--fetch-to deps-ca "ca-certs@$(pin ca-certs)"' || fail "on-mavericks must fetch the pinned ca-certs pkg"
+printf '%s\n' "$vm" | grep -q '"ca-certs@$(pin ca-certs)"' || fail "on-mavericks must fetch the pinned ca-certs into that closure"
 printf '%s\n' "$vm" | grep -q '"clang22@$(pin clang)"' || fail "on-mavericks must fetch the pinned clang22 into that closure, which smoke-native's uselib_clang22 links with"
 printf '%s\n' "$vm" | grep -q 'SMOKE_NO_SKIP=1' || fail "on-mavericks must run smoke-native with SMOKE_NO_SKIP=1: a case that skips in the guest tested nothing"
-absent_at="$(printf '%s\n' "$vm" | grep -n 'ZIG_SMOKE_CA_CERTS=absent .*tests/smoke-native.sh' | head -n 1 | cut -d: -f1)"
-cacerts_at="$(printf '%s\n' "$vm" | grep -n 'sh deps-ca/install.sh' | head -n 1 | cut -d: -f1)"
-present_at="$(printf '%s\n' "$vm" | grep -n 'ZIG_SMOKE_CA_CERTS=present .*tests/smoke-native.sh .*fetch_project' | head -n 1 | cut -d: -f1)"
+zig_at="$(printf '%s\n' "$vm" | grep -n 'installer -pkg "dist/zig-\$' | head -n 1 | cut -d: -f1)"
+cacerts_at="$(printf '%s\n' "$vm" | grep -n 'sh deps/install.sh' | head -n 1 | cut -d: -f1)"
+present_at="$(printf '%s\n' "$vm" | grep -n 'ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 sh tests/smoke-native.sh "\$ZIG_FULL_VERSION"' | head -n 1 | cut -d: -f1)"
+table_at="$(printf '%s\n' "$vm" | grep -n 'ZIG=/usr/local/mavergreen/zig/bin/zig sh tests/trust-consumer-test.sh' | head -n 1 | cut -d: -f1)"
 matrix_at="$(printf '%s\n' "$vm" | grep -n 'sh tests/compat-matrix.sh /usr/local/mavergreen/zig/bin/zig compat-matrix' | head -n 1 | cut -d: -f1)"
-[ -n "$absent_at" ] && [ -n "$cacerts_at" ] && [ -n "$present_at" ] && [ -n "$matrix_at" ] \
-  && [ "$absent_at" -lt "$cacerts_at" ] && [ "$cacerts_at" -lt "$present_at" ] && [ "$cacerts_at" -lt "$matrix_at" ] \
-  || fail "on-mavericks must smoke HTTPS without ca-certs, install ca-certs, smoke fetch_project with it, and only then run the matrix (its http program needs ca-certs on 10.9)"
+[ -n "$cacerts_at" ] && [ -n "$zig_at" ] && [ "$cacerts_at" -lt "$zig_at" ] \
+  || fail "on-mavericks must install ca-certs before zig: the zig pkgs --requires ca-certs, so it installs first"
+! printf '%s\n' "$vm" | grep -q 'ZIG_SMOKE_CA_CERTS=absent' \
+  || fail "on-mavericks must not smoke without ca-certs: zig requires it, so 'absent' cannot be installed and the case would test nothing"
+[ -n "$present_at" ] && [ "$zig_at" -lt "$present_at" ] \
+  || fail "on-mavericks must run ZIG_SMOKE_CA_CERTS=present SMOKE_NO_SKIP=1 tests/smoke-native.sh with every case, after the zig install"
+[ -n "$table_at" ] && [ "$zig_at" -lt "$table_at" ] \
+  || fail "on-mavericks must run the installed zig through tests/trust-consumer-test.sh, after the zig install: the table proves the store the guest really has"
+printf '%s\n' "$vm" | grep -A1 'ZIG=/usr/local/mavergreen/zig/bin/zig sh tests/trust-consumer-test.sh' | grep -q '77' \
+  || fail "on-mavericks must treat tests/trust-consumer-test.sh exit 77 as a failure: a skipped table proves nothing"
+[ -n "$matrix_at" ] && [ "$cacerts_at" -lt "$matrix_at" ] \
+  || fail "on-mavericks must run the matrix after ca-certs is installed (its http program needs ca-certs on 10.9)"
+printf '%s\n' "$ms" | grep -q 'components/ca-certs/version' \
+  || fail "modern-smoke must fetch the pinned ca-certs pkg: the zig-cross pkg --requires ca-certs, so it installs first"
+mcacerts_at="$(printf '%s\n' "$ms" | grep -n 'installer -pkg "\$ca_pkg"\|installer -pkg .*ca-certs' | head -n 1 | cut -d: -f1)"
+mcross_at="$(printf '%s\n' "$ms" | grep -n 'installer -pkg "dist/zig-cross-' | head -n 1 | cut -d: -f1)"
+[ -n "$mcacerts_at" ] && [ -n "$mcross_at" ] && [ "$mcacerts_at" -lt "$mcross_at" ] \
+  || fail "modern-smoke must install ca-certs before zig-cross: the zig-cross pkg --requires ca-certs, so it installs first"
+printf '%s\n' "$ms" | grep -q 'ZIG="\$CROSS_PREFIX/bin/zig" sh tests/trust-consumer-test.sh' \
+  || fail "modern-smoke must run tests/trust-consumer-test.sh with the installed arm64 zig: the table proves it on the arm64 slice"
+printf '%s\n' "$ms" | grep -A2 'tests/trust-consumer-test.sh' | grep -q '77' \
+  || fail "modern-smoke must treat tests/trust-consumer-test.sh exit 77 as a failure: a skipped table proves nothing"
+c="$(job collect)"
+printf '%s\n' "$c" | grep -q 'name: host-zig' \
+  || fail "collect must download the host-zig artifact: trust-std-test.sh needs a zig, and without one it skips and --strict-host fails"
+printf '%s\n' "$c" | grep -q 'ZIG="\$RUNNER_TEMP/host-zig/bin/zig" sh "\$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host' \
+  || fail "collect must run run-repo-tests.sh --strict-host with ZIG= set to the host zig: trust-std-test.sh skips without it, and --strict-host fails a skip"
 printf '%s\n' "$vm" | grep -q 'run-repo-tests.sh' || fail "on-mavericks must run the repo's tests in the guest"
 
 r="$(job required)"

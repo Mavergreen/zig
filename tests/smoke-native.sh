@@ -6,8 +6,8 @@
 #          threads.zig (the native hello.zig, below macOS 11, passing the 10.9 compat guard), zig build of tests/fixtures/fetch-project fetches its dependency over HTTPS, and
 #          clang22 (CLANG22, default /usr/local/mavergreen/clang22) links a Zig static library. Every case
 #          runs unless CASEs are named. SKIP (77) without VERSION, or when no case ran.
-#          fetch_project passes with the ca-certs bundle when it is installed; without it, success or a TLS
-#          error is a pass and a crash is not. ZIG_SMOKE_CA_CERTS=absent|present asserts which it is.
+#          fetch_project passes with ca-certs' compiled trust (its var/trust) when it is installed; without it,
+#          success or a TLS error is a pass and a crash is not. ZIG_SMOKE_CA_CERTS=absent|present asserts which it is.
 #          The manifest case SKIPs only when ZIG_PREFIX is given and its tree has no manifest (a stage).
 #          SMOKE_NO_SKIP=1 fails a case that would SKIP.
 set -eu
@@ -17,7 +17,7 @@ WANT="$1"; shift
 P="${ZIG_PREFIX:-/usr/local/mavergreen/zig}"
 ZIG="$P/bin/zig"
 CLANG22="${CLANG22:-/usr/local/mavergreen/clang22}"
-CA_BUNDLE=/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt
+CA_TRUST=/usr/local/mavergreen/ca-certs/var/trust
 [ -x "$ZIG" ] || { echo "FAIL smoke-native: no zig at $ZIG"; exit 1; }
 T="$(mktemp -d "${TMPDIR:-/tmp}/smoke-native.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 ZIG_GLOBAL_CACHE_DIR="$T/gcache"; ZIG_LOCAL_CACHE_DIR="$T/lcache"; export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
@@ -87,10 +87,10 @@ threads() {
 }
 
 fetch_project() {
-  if [ -f "$CA_BUNDLE" ]; then have=present; else have=absent; fi
+  if [ -e "$CA_TRUST" ]; then have=present; else have=absent; fi
   case "${ZIG_SMOKE_CA_CERTS:-$have}" in
     "$have") ;;
-    absent|present) echo "FAIL fetch_project: ZIG_SMOKE_CA_CERTS=$ZIG_SMOKE_CA_CERTS, but the ca-certs bundle is $have at $CA_BUNDLE"; return 1 ;;
+    absent|present) echo "FAIL fetch_project: ZIG_SMOKE_CA_CERTS=$ZIG_SMOKE_CA_CERTS, but ca-certs' compiled trust is $have at $CA_TRUST"; return 1 ;;
     *) echo "FAIL fetch_project: ZIG_SMOKE_CA_CERTS must be absent or present (got '$ZIG_SMOKE_CA_CERTS')"; return 1 ;;
   esac
   rm -rf "$ZIG_GLOBAL_CACHE_DIR/p" "$T/fetch-project/out"
@@ -98,19 +98,19 @@ fetch_project() {
   if [ "$s" -eq 0 ]; then
     grep -q 'jsmn_parse' "$T/fetch-project/out/include/jsmn.h" 2>/dev/null \
       || { echo "FAIL fetch_project: zig build succeeded but installed no jsmn.h from the fetched dependency"; return 1; }
-    echo "fetch_project: fetched over HTTPS with the ca-certs bundle $have"
+    echo "fetch_project: fetched over HTTPS (ca-certs' compiled trust is $have)"
     return 0
   fi
   if [ "$s" -gt 128 ] || grep -Eqi 'panic|segmentation fault|illegal instruction|bus error|abort trap' "$T/fetch.log"; then
     echo "FAIL fetch_project: zig build crashed (exit $s):"; sed 's/^/  /' "$T/fetch.log"; return 1
   fi
   if [ "$have" = present ]; then
-    echo "FAIL fetch_project: with the ca-certs bundle installed, zig build must fetch its dependency (exit $s):"; sed 's/^/  /' "$T/fetch.log"; return 1
+    echo "FAIL fetch_project: with ca-certs' compiled trust installed, zig build must fetch its dependency (exit $s):"; sed 's/^/  /' "$T/fetch.log"; return 1
   fi
   tls_error='error: .*(Tls|Certificate)'
   grep -Eq "$tls_error" "$T/fetch.log" \
-    || { echo "FAIL fetch_project: without the ca-certs bundle, zig build may fail only with a TLS or certificate error, such as 'error: server connection failed: TlsInitializationFailed' (exit $s):"; sed 's/^/  /' "$T/fetch.log"; return 1; }
-  echo "fetch_project: without the ca-certs bundle, zig build failed cleanly on TLS: $(grep -E "$tls_error" "$T/fetch.log" | head -n 1)"
+    || { echo "FAIL fetch_project: without ca-certs' compiled trust, zig build may fail only with a TLS or certificate error, such as 'error: server connection failed: TlsInitializationFailed' (exit $s):"; sed 's/^/  /' "$T/fetch.log"; return 1; }
+  echo "fetch_project: without ca-certs' compiled trust, zig build failed cleanly on TLS: $(grep -E "$tls_error" "$T/fetch.log" | head -n 1)"
 }
 
 uselib_clang22() {

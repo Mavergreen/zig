@@ -3,8 +3,9 @@
 #   usage: pkg-payload-test.sh [zig|zig-cross]...     checks each named product's dist/<short>-<FULL>.pkg (default:
 #          both; PKG_DIR overrides dist/): the product component's payload is only usr/local/mavergreen/<short>/,
 #          the registry's updater app and its LaunchAgent; the manifest names the product and group zig; the
-#          preinstall refuses a target volume without sdk10-9 and accepts one with it; dev.mavergreen.base is the
-#          archive's first component. A product with no pkg is a SKIP line; SKIP (77) when no product was checked.
+#          preinstall refuses a target volume without sdk10-9, then one without ca-certs, and accepts one with both;
+#          dev.mavergreen.base is the archive's first component. A product with no pkg is a SKIP line; SKIP (77)
+#          when no product was checked.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
 . "$ROOT/build/msc.sh"
@@ -62,7 +63,13 @@ check_pkg() {
     grep -q 'needs sdk10-9 installed first' "$t/pre.out" || fail "the preinstall's refusal must name sdk10-9: $(cat "$t/pre.out")"
   fi
   mkdir -p "$t/vol/usr/local/mavergreen/sdk10-9"; : > "$t/vol/usr/local/mavergreen/sdk10-9/mavergreen.plist"
-  sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1 || fail "the preinstall must accept a volume with sdk10-9: $(cat "$t/pre.out")"
+  if sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1; then
+    fail "the preinstall must refuse a volume without ca-certs"
+  else
+    grep -q 'needs ca-certs installed first' "$t/pre.out" || fail "the preinstall's refusal must name ca-certs: $(cat "$t/pre.out")"
+  fi
+  mkdir -p "$t/vol/usr/local/mavergreen/ca-certs"; : > "$t/vol/usr/local/mavergreen/ca-certs/mavergreen.plist"
+  sh "$pre" "$pkg" "$t/vol/" "$t/vol/" > "$t/pre.out" 2>&1 || fail "the preinstall must accept a volume with sdk10-9 and ca-certs: $(cat "$t/pre.out")"
 }
 
 for short in "$@"; do
