@@ -40,6 +40,8 @@ neither repackages nor appears in the declared state.
 
 - trust: mavergreen-trust 1 and 2: tests/trust-consumer-test.sh
 
+Zig also reads `mavergreen-trust 3` for host-scoped certificate vetoes. Stores with only global vetoes remain at format 2.
+
 ## Conformance deviations
 
 - floor:zig-cross-*.pkg: the cross toolchain runs on macOS 11 and later (arm64) and only targets 10.9, so its archive's install floor is 11.0, not 10.9.5.

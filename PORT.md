@@ -276,19 +276,20 @@ set (SHA-256 and SHA-1 of whole certificates, and SHA-256 of tbsCertificates) an
   lstat on the uid one fails with FileNotFound or NotDir. Any other lstat error is store-broken. The
   chosen `current` is opened once as a directory and every file is read relative to that handle.
 - **Files**, in order: `format`, `deny`, `keychain-anchors.pem`, `bundle-anchors.pem`.
-- **Formats.** `mavergreen-trust 1` and `mavergreen-trust 2` are accepted: the first line must be
+- **Formats.** Zig accepts `mavergreen-trust 1`, `mavergreen-trust 2` and `mavergreen-trust 3` (0011). The first line must be
   exactly that, alone or followed by `\n` and anything. Format 2 adds `tbs-sha256 <hex>` deny lines, and
   a `tbs-sha256` line in a format-1 store is broken. A whole-certificate fingerprint can be changed
   without the key (re-encode the signature, say), and the hash of the signed part (the tbsCertificate)
   cannot.
 - **Deny.** Every line is empty, starts with `#`, or is exactly `sha256 ` plus 64 lowercase hex digits,
-  `sha1 ` plus 40, or (format 2) `tbs-sha256 ` plus 64. Any other line makes the store broken.
+  `sha1 ` plus 40, or (formats 2 and 3) `tbs-sha256 ` plus 64. Format 3 also accepts the host rules below.
+  Any other line makes the store broken.
 - **Anchor parse rule.** Malformed PEM (bad base64, a BEGIN without END) or DER that is not a well-formed
   certificate (an outer SEQUENCE of exactly SEQUENCE, SEQUENCE, BIT STRING, with nothing after it in the
   block) breaks the store. A well-formed certificate Zig cannot use (an Ed448 key, an unknown OID, an
   unsupported field) or an expired one is skipped, and the rest of the store works. Text between blocks
   and empty files are skipped.
-- **Deny filter.** An anchor whose digest is denied is dropped before subject dedupe, so it cannot shadow
+- **Deny filter.** An anchor whose digest is globally denied is dropped before subject dedupe, so it cannot shadow
   a good anchor. It is kept in a side list, `denied_anchors`, so a chain that reaches it is still reported
   denied (the shared table's row 043 sends only the leaf). The side list never establishes trust.
 - **States.** `.compiled` (loaded), `.broken` (no anchors, no deny, `error.TrustStoreBroken`, one stderr
@@ -484,3 +485,25 @@ still gets the veto, and a broken store still refuses it. Held by `tests/trust-s
 `tests/trust-consumer-test.sh`.
 
 **Reconsider** if the family rule changes again, or when upstream Zig's TLS client takes a trust policy.
+
+## 0011-host-scoped-trust.patch
+
+**What.** Format 3 adds `host <name> <algorithm> <digest>` with single spaces and the same
+three digest forms as format 2. A stored name contains 1 to 253 ASCII bytes from `[a-z0-9._-]`
+and cannot end in a dot. A malformed rule or a host rule in an older format breaks the store.
+
+**Why.** A root may be denied for one service and trusted for another. The loader retains
+scoped anchors and same-subject alternatives until the TLS client supplies its requested name.
+Matching folds ASCII case and removes one terminal dot. It never consults a certificate SAN.
+A matching digest with no peer name is denied, including in standalone `Bundle.verify`.
+Global rules still apply to every host.
+
+**Invariant.** The TLS walk checks the leaf, intermediates and reached anchor, including
+caller-supplied roots and self-signed pins. The same reader handles explicit directories
+and installed stores. Run `tests/trust-std-test.sh` and `tests/trust-consumer-test.sh` with
+the ca-certs consumer table, including cases 068 through 074.
+
+**Reconsider** when Zig adds a verification callback or resumes TLS sessions. On the extracted
+0.17.1-mavericks.37 library, `grep -nE 'callback|new_session_ticket|ignores new session tickets' lib/zig/std/crypto/tls/Client.zig`
+found only the ticket branch at 1310 and its comment at 1311. Any future resumption must
+recheck the chain against the current policy and requested name or require a full handshake.

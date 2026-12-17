@@ -1,0 +1,361 @@
+--- a/lib/std/crypto/Certificate/Bundle.zig
++++ b/lib/std/crypto/Certificate/Bundle.zig
+@@ -29,12 +29,24 @@
+ /// SHA-256 digests of the tbsCertificate (its whole TLV) of certificates that must never be
+ /// trusted: what the issuer signed, which no re-encoding of the certificate around it changes.
+ deny_tbs_sha256: std.AutoHashMapUnmanaged([32]u8, void) = .empty,
++/// Host names are offsets so growing the buffer cannot invalidate a rule.
++host_names: std.ArrayList(u8) = .empty,
++host_rules: std.ArrayList(HostRule) = .empty,
++/// Additional usable roots with the same subject, in stores with host rules.
++alternate_anchors: std.ArrayList(u32) = .empty,
++
+ /// Where the anchors came from, and whether they may be trusted at all.
+ trust: Trust = .unset,
+ /// Offsets into `bytes` of the anchors the deny list dropped. Never used to establish trust:
+ /// only to report a chain that reaches one as denied rather than untrusted.
+ denied_anchors: std.ArrayList(u32) = .empty,
+ 
++pub const HostRule = struct {
++    start: usize,
++    len: usize,
++    digest: union(enum) { sha1: [20]u8, sha256: [32]u8, tbs_sha256: [32]u8 },
++};
++
+ pub const Trust = enum {
+     /// Not loaded from a trust store: no deny list, no veto.
+     unset,
+@@ -70,42 +82,102 @@
+ /// A broken store refuses everything; an anchor on the deny list, or one the deny list dropped
+ /// at load, is `error.CertificateDenied`.
+ pub fn verifyAnchor(cb: Bundle, subject: Certificate.Parsed, now_sec: i64) VerifyError![]const u8 {
++    if (cb.trust == .compiled) {
++        const cert = subject.certificate;
++        const end = (der.Element.parse(cert.buffer, cert.index) catch return error.CertificateDenied).slice.end;
++        if (cb.deniedForHost(cert.buffer[cert.index..end], "")) return error.CertificateDenied;
++    }
++    return cb.verifyAnchorForHost(subject, now_sec, "", null);
++}
++
++/// TLS has already checked the exact wire bytes of the subject, including
++/// any trailing bytes that a parsed certificate no longer describes.
++pub fn verifyAnchorForHost(cb: *const Bundle, subject: Certificate.Parsed, now_sec: i64, host: []const u8, veto: ?*const Bundle) VerifyError![]const u8 {
+     if (cb.trust == .broken) return error.TrustStoreBroken;
+-    const bytes_index = cb.find(subject.issuer()) orelse
+-        return if (cb.deniedIssuerOf(subject)) error.CertificateDenied else error.CertificateIssuerNotFound;
+-    const anchor = cb.bytes.items[bytes_index..(der.Element.parse(cb.bytes.items, bytes_index) catch unreachable).slice.end];
+-    if (cb.isDenied(anchor)) return error.CertificateDenied;
+-    const issuer_cert: Certificate = .{
+-        .buffer = cb.bytes.items,
+-        .index = bytes_index,
+-    };
+-    // Every certificate in the bundle is pre-parsed before adding it, ensuring
+-    // that parsing will succeed here.
+-    const issuer = issuer_cert.parse() catch unreachable;
+-    subject.verify(issuer, now_sec) catch |err|
+-        return if (cb.deniedIssuerOf(subject)) error.CertificateDenied else err;
+-    return anchor;
++    const index = cb.find(subject.issuer()) orelse
++        return if (cb.deniedIssuerOf(subject, host)) error.CertificateDenied else error.CertificateIssuerNotFound;
++    const anchor = cb.anchorBytes(index);
++    const issuer = (Certificate{ .buffer = cb.bytes.items, .index = index }).parse() catch unreachable;
++    const denied = cb.anchorVetoed(anchor, host, veto);
++    const failure = if (subject.verify(issuer, now_sec)) blk: {
++        if (!denied) return anchor;
++        break :blk error.CertificateDenied;
++    } else |err| err;
++
++    // A denied root must not shadow another issuer with the same subject.
++    // Only a verified, usable alternative can establish trust.
++    var denied_path = denied and issuedBy(subject, issuer);
++    for (cb.alternate_anchors.items) |other| {
++        const candidate = (Certificate{ .buffer = cb.bytes.items, .index = other }).parse() catch unreachable;
++        if (!mem.eql(u8, candidate.subject(), subject.issuer())) continue;
++        const bytes = cb.anchorBytes(other);
++        if (cb.anchorVetoed(bytes, host, veto)) {
++            if (issuedBy(subject, candidate)) denied_path = true;
++            continue;
++        }
++        subject.verify(candidate, now_sec) catch continue;
++        return bytes;
++    }
++    return if (denied_path or cb.deniedIssuerOf(subject, host)) error.CertificateDenied else failure;
++}
++
++fn anchorVetoed(cb: *const Bundle, bytes: []const u8, host: []const u8, veto: ?*const Bundle) bool {
++    if (cb.deniedAnchorForHost(bytes, host)) return true;
++    const store = veto orelse return false;
++    return store != cb and store.deniedAnchorForHost(bytes, host);
++}
++
++fn anchorBytes(cb: *const Bundle, index: u32) []const u8 {
++    return cb.bytes.items[index..(der.Element.parse(cb.bytes.items, index) catch unreachable).slice.end];
++}
++
++fn issuedBy(subject: Certificate.Parsed, anchor: Certificate.Parsed) bool {
++    const signed_at = std.math.cast(i64, subject.validity.not_before) orelse return false;
++    subject.verify(anchor, signed_at) catch return false;
++    return true;
+ }
+ 
+ /// Whether the SHA-256 or SHA-1 digest of `der_bytes`, or the SHA-256 digest of its tbsCertificate
+ /// wherever that can be found (bytes trailing the certificate notwithstanding), is on the deny list.
+ pub fn isDenied(cb: *const Bundle, der_bytes: []const u8) bool {
+-    if (cb.deny_tbs_sha256.count() != 0) {
++    return cb.deniedForHost(der_bytes, "");
++}
++
++/// null checks global rules only while loading anchors. An empty TLS name
++/// means unknown identity, so every matching digest vetoes verification.
++pub fn deniedForHost(cb: *const Bundle, der_bytes: []const u8, host: ?[]const u8) bool {
++    const scoped = host != null and cb.host_rules.items.len != 0;
++    if (scoped or cb.deny_tbs_sha256.count() != 0) {
+         if (@import("Bundle/mavergreen_trust.zig").tbsCertificate(der_bytes)) |tbs| {
+             var digest: [32]u8 = undefined;
+             crypto.hash.sha2.Sha256.hash(tbs, &digest, .{});
+-            if (cb.deny_tbs_sha256.contains(digest)) return true;
++            if (cb.matchesDigest(host, .{ .tbs_sha256 = digest })) return true;
+         }
+     }
+-    if (cb.deny_sha256.count() != 0) {
++    if (scoped or cb.deny_sha256.count() != 0) {
+         var digest: [32]u8 = undefined;
+         crypto.hash.sha2.Sha256.hash(der_bytes, &digest, .{});
+-        if (cb.deny_sha256.contains(digest)) return true;
++        if (cb.matchesDigest(host, .{ .sha256 = digest })) return true;
+     }
+-    if (cb.deny_sha1.count() != 0) {
++    if (scoped or cb.deny_sha1.count() != 0) {
+         var digest: [20]u8 = undefined;
+         crypto.hash.Sha1.hash(der_bytes, &digest, .{});
+-        if (cb.deny_sha1.contains(digest)) return true;
++        if (cb.matchesDigest(host, .{ .sha1 = digest })) return true;
++    }
++    return false;
++}
++
++pub fn matchesDigest(cb: *const Bundle, host: ?[]const u8, digest: @FieldType(HostRule, "digest")) bool {
++    switch (digest) {
++        .sha1 => |d| if (cb.deny_sha1.contains(d)) return true,
++        .sha256 => |d| if (cb.deny_sha256.contains(d)) return true,
++        .tbs_sha256 => |d| if (cb.deny_tbs_sha256.contains(d)) return true,
++    }
++    const requested = host orelse return false;
++    const name = if (mem.endsWith(u8, requested, ".")) requested[0 .. requested.len - 1] else requested;
++    for (cb.host_rules.items) |rule| {
++        if (!std.meta.eql(rule.digest, digest)) continue;
++        if (name.len == 0 or std.ascii.eqlIgnoreCase(name, cb.host_names.items[rule.start..][0..rule.len])) return true;
+     }
+     return false;
+ }
+@@ -114,19 +186,21 @@
+ /// X509_digest hashes: its outer SEQUENCE, signatureAlgorithm and signature under the shortest
+ /// length headers, its tbsCertificate verbatim. An anchor a caller supplies may be re-encoded so.
+ pub fn isDeniedAnchor(cb: *const Bundle, der_bytes: []const u8) bool {
+-    return cb.isDenied(der_bytes) or @import("Bundle/mavergreen_trust.zig").isCanonicallyDenied(cb, der_bytes);
++    return cb.deniedAnchorForHost(der_bytes, "");
++}
++
++pub fn deniedAnchorForHost(cb: *const Bundle, der_bytes: []const u8, host: []const u8) bool {
++    return cb.deniedForHost(der_bytes, host) or @import("Bundle/mavergreen_trust.zig").isCanonicallyDenied(cb, der_bytes, host);
+ }
+ 
+ /// Whether one of the anchors the deny list dropped at load issued `subject`. Only the signature
+ /// is checked, not the subject's or the anchor's validity: these anchors never establish trust,
+ /// they only name a refusal, and an expired leaf under a denied root is denied, as openssl says.
+-fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed) bool {
++fn deniedIssuerOf(cb: Bundle, subject: Certificate.Parsed, host: []const u8) bool {
+     for (cb.denied_anchors.items) |index| {
+         const anchor = (Certificate{ .buffer = cb.bytes.items, .index = index }).parse() catch continue;
+         if (!mem.eql(u8, anchor.subject(), subject.issuer())) continue;
+-        const signed_at = std.math.cast(i64, subject.validity.not_before) orelse continue;
+-        subject.verify(anchor, signed_at) catch continue;
+-        return true;
++        if (cb.deniedForHost(cb.anchorBytes(index), host) and issuedBy(subject, anchor)) return true;
+     }
+     return false;
+ }
+@@ -164,6 +238,9 @@
+     cb.deny_sha256.clearRetainingCapacity();
+     cb.deny_sha1.clearRetainingCapacity();
+     cb.deny_tbs_sha256.clearRetainingCapacity();
++    cb.alternate_anchors.clearRetainingCapacity();
++    cb.host_names.clearRetainingCapacity();
++    cb.host_rules.clearRetainingCapacity();
+     cb.denied_anchors.clearRetainingCapacity();
+     cb.trust = .unset;
+ }
+@@ -174,6 +251,9 @@
+     cb.deny_sha256.deinit(gpa);
+     cb.deny_sha1.deinit(gpa);
+     cb.deny_tbs_sha256.deinit(gpa);
++    cb.alternate_anchors.deinit(gpa);
++    cb.host_names.deinit(gpa);
++    cb.host_rules.deinit(gpa);
+     cb.denied_anchors.deinit(gpa);
+     cb.* = undefined;
+ }
+--- a/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
++++ b/lib/std/crypto/Certificate/Bundle/mavergreen_trust.zig
+@@ -152,9 +152,10 @@
+     @"1",
+     /// Format 1's lines, and `tbs-sha256`.
+     @"2",
++    @"3",
+ };
+ 
+-/// The version when the first line is exactly `mavergreen-trust 1` or `mavergreen-trust 2`, ended
++/// The version when the first line is a supported format, ended
+ /// by `\n` or by the end of the file.
+ fn formatVersion(text: []const u8) ?Version {
+     if (!mem.startsWith(u8, text, format_prefix) or text.len < format_prefix.len + 1) return null;
+@@ -162,6 +163,7 @@
+     return switch (text[format_prefix.len]) {
+         '1' => .@"1",
+         '2' => .@"2",
++        '3' => .@"3",
+         else => null,
+     };
+ }
+@@ -172,11 +174,12 @@
+     while (lines.next()) |line| {
+         line_number += 1;
+         if (line.len == 0 or line[0] == '#') continue;
++        if (version == .@"3" and try parseHostRule(cb, gpa, line)) continue;
+         if (hexAfter(line, "sha256 ", 32)) |digest| {
+             try cb.deny_sha256.put(gpa, digest, {});
+         } else if (hexAfter(line, "sha1 ", 20)) |digest| {
+             try cb.deny_sha1.put(gpa, digest, {});
+-        } else if (if (version == .@"2") hexAfter(line, "tbs-sha256 ", 32) else null) |digest| {
++        } else if (if (version != .@"1") hexAfter(line, "tbs-sha256 ", 32) else null) |digest| {
+             try cb.deny_tbs_sha256.put(gpa, digest, {});
+         } else {
+             var buf: [64]u8 = undefined;
+@@ -187,6 +190,29 @@
+     }
+ }
+ 
++fn parseHostRule(cb: *Bundle, gpa: Allocator, line: []const u8) Allocator.Error!bool {
++    if (!mem.startsWith(u8, line, "host ")) return false;
++    const rest = line[5..];
++    const n = mem.findScalar(u8, rest, ' ') orelse return false;
++    if (n == 0 or n > 253 or rest[n - 1] == '.') return false;
++    for (rest[0..n]) |c| switch (c) {
++        'a'...'z', '0'...'9', '.', '_', '-' => {},
++        else => return false,
++    };
++    const row = rest[n + 1 ..];
++    const digest: @FieldType(Bundle.HostRule, "digest") = if (hexAfter(row, "sha256 ", 32)) |d|
++        .{ .sha256 = d }
++    else if (hexAfter(row, "sha1 ", 20)) |d|
++        .{ .sha1 = d }
++    else if (hexAfter(row, "tbs-sha256 ", 32)) |d|
++        .{ .tbs_sha256 = d }
++    else
++        return false;
++    try cb.host_rules.append(gpa, .{ .start = cb.host_names.items.len, .len = n, .digest = digest });
++    try cb.host_names.appendSlice(gpa, rest[0..n]);
++    return true;
++}
++
+ /// The digest when `line` is exactly `prefix` followed by `2 * n` lowercase hex digits.
+ fn hexAfter(line: []const u8, comptime prefix: []const u8, comptime n: usize) ?[n]u8 {
+     if (line.len != prefix.len + 2 * n or !mem.startsWith(u8, line, prefix)) return null;
+@@ -242,7 +268,7 @@
+         // Before the expiry skip and parseCert's subject dedupe, so a denied anchor cannot shadow a
+         // good one, and is kept aside, expired or not, so that a chain reaching it is reported denied
+         // rather than untrusted. One Zig cannot parse is dropped: a chain reaching it is untrusted.
+-        if (cb.isDenied(cert_der)) {
++        if (cb.deniedForHost(cert_der, null)) {
+             if (parsed) |_| {
+                 try cb.denied_anchors.append(gpa, decoded_start);
+             } else |_| {
+@@ -263,7 +289,15 @@
+             continue;
+         };
+         if (now_sec > usable.validity.not_after) {
+-            cb.bytes.items.len = decoded_start;
++            if (cb.host_rules.items.len != 0 and cb.isDenied(cert_der)) {
++                try cb.denied_anchors.append(gpa, decoded_start);
++            } else {
++                cb.bytes.items.len = decoded_start;
++            }
++            continue;
++        }
++        if (cb.host_rules.items.len != 0 and cb.find(usable.subject()) != null) {
++            try cb.alternate_anchors.append(gpa, decoded_start);
+             continue;
+         }
+         cb.parseCert(gpa, decoded_start, now_sec) catch |err| switch (err) {
+@@ -288,8 +322,8 @@
+ /// is on `cb`'s deny list: the form openssl's X509_digest hashes, with the outer SEQUENCE, the
+ /// signatureAlgorithm and the signature BIT STRING under the shortest length headers, and the
+ /// tbsCertificate verbatim, as openssl keeps it. Hashed piece by piece; nothing is allocated.
+-pub fn isCanonicallyDenied(cb: *const Bundle, der_bytes: []const u8) bool {
+-    if (cb.deny_sha256.count() == 0 and cb.deny_sha1.count() == 0) return false;
++pub fn isCanonicallyDenied(cb: *const Bundle, der_bytes: []const u8, host: []const u8) bool {
++    if (cb.host_rules.items.len == 0 and cb.deny_sha256.count() == 0 and cb.deny_sha1.count() == 0) return false;
+     const outer = outerLayer(der_bytes, .lenient) orelse return false;
+     const tbs = der_bytes[outer.tbs_start..outer.tbs.slice.end];
+     const algorithm = der_bytes[outer.algorithm.slice.start..outer.algorithm.slice.end];
+@@ -309,7 +343,7 @@
+         sha256.update(piece);
+         sha1.update(piece);
+     }
+-    return cb.deny_sha256.contains(sha256.finalResult()) or cb.deny_sha1.contains(sha1.finalResult());
++    return cb.matchesDigest(host, .{ .sha256 = sha256.finalResult() }) or cb.matchesDigest(host, .{ .sha1 = sha1.finalResult() });
+ }
+ 
+ /// The DER header of a `tag` element with `len` bytes of contents, its length in the shortest form.
+--- a/lib/std/crypto/tls/Client.zig
++++ b/lib/std/crypto/tls/Client.zig
+@@ -656,7 +656,7 @@
+                             }
+ 
+                             if (veto) |store| {
+-                                if (!try vetoChainCertificate(&options, store, certd.rest()))
++                                if (!try vetoChainCertificate(&options, store, certd.rest(), host))
+                                     deferred = deferred orelse error.TlsCertificateNotVerified;
+                             }
+ 
+@@ -696,21 +696,8 @@
+                                 .bundle => |ca| if (verify: {
+                                     try ca.lock.lockShared(ca.io);
+                                     defer ca.lock.unlockShared(ca.io);
+-                                    const anchor = ca.bundle.verifyAnchor(subject, now_sec) catch |err| {
+-                                        // The anchor the chain would have reached, had the subject
+-                                        // verified (an expired leaf, say): denied beats untrusted.
+-                                        const would_reach = if (err == error.CertificateIssuerNotFound) null else ca.bundle.find(subject.issuer());
+-                                        if (veto) |store| {
+-                                            if (would_reach) |index| {
+-                                                const element = Certificate.der.Element.parse(ca.bundle.bytes.items, index) catch unreachable;
+-                                                if (store.isDeniedAnchor(ca.bundle.bytes.items[index..element.slice.end]))
+-                                                    break :verify error.CertificateDenied;
+-                                            }
+-                                        }
+-                                        break :verify err;
+-                                    };
+-                                    const denied = if (veto) |store| store.isDeniedAnchor(anchor) else false;
+-                                    break :verify if (denied) error.CertificateDenied else {};
++                                    _ = ca.bundle.verifyAnchorForHost(subject, now_sec, host, veto) catch |err| break :verify err;
++                                    break :verify {};
+                                 }) {
+                                     if (deferred) |err| return err;
+                                     handshake_state = .trust_chain_established;
+@@ -1702,14 +1689,14 @@
+ /// For a certificate on the chain, before it is parsed: `error.CertificateDenied` when `store`
+ /// denies it, else whether it is strictly encoded. One that is not would be refused: a denied
+ /// certificate re-encoded (a trailing byte, say) hashes differently yet verifies the same.
+-fn vetoChainCertificate(options: *const Options, store: *const Certificate.Bundle, der_bytes: []const u8) !bool {
++fn vetoChainCertificate(options: *const Options, store: *const Certificate.Bundle, der_bytes: []const u8, host: []const u8) !bool {
+     const shared = switch (options.ca) {
+         .bundle => |ca| store == ca.bundle,
+         else => false,
+     };
+     if (shared) try options.ca.bundle.lock.lockShared(options.ca.bundle.io);
+     defer if (shared) options.ca.bundle.lock.unlockShared(options.ca.bundle.io);
+-    if (store.isDenied(der_bytes)) return error.CertificateDenied;
++    if (store.deniedForHost(der_bytes, host)) return error.CertificateDenied;
+     return Certificate.Bundle.isStrictCertificate(der_bytes);
+ }
+ 

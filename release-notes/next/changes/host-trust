@@ -1,0 +1,1 @@
+Zig now honors certificate denials for individual hostnames in ca-certs trust stores.

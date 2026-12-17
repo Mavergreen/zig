@@ -226,7 +226,7 @@ fn subjectOf(pem: []const u8, buf: []u8) ![]const u8 {
 test "format_exact_line" {
     for ([_][]const u8{ "mavergreen-trust 1", "mavergreen-trust 1\n", "mavergreen-trust 1\nmore\n" }) |f|
         try expectLoads(.{ .format = f });
-    for ([_][]const u8{ "mavergreen-trust 1\r\n", "mavergreen-trust 10\n", "mavergreen-trust 3\n", "" }) |f|
+    for ([_][]const u8{ "mavergreen-trust 1\r\n", "mavergreen-trust 10\n", "mavergreen-trust 4\n", "" }) |f|
         try expectBroken(.{ .format = f }, "format", "unknown format");
     try expectBroken(.{ .format = null }, "format", "missing");
 }
@@ -427,7 +427,7 @@ test "broken_load_is_empty_and_refuses" {
     var cb: Bundle = .empty;
     defer cb.deinit(testing.allocator);
     const deny = try sha256Line(r2_pem);
-    try expectBrokenInto(&cb, .{ .format = "mavergreen-trust 3\n", .keychain = r1_pem, .deny = &deny }, null, "format", "unknown format");
+    try expectBrokenInto(&cb, .{ .format = "mavergreen-trust 4\n", .keychain = r1_pem, .deny = &deny }, null, "format", "unknown format");
     try testing.expectError(error.TrustStoreBroken, verifyAnchorOf(&cb, leaf_r1_pem));
 }
 
@@ -548,7 +548,7 @@ const Layout = struct {
     }
 
     fn chmod(layout: *Layout, sub: []const u8, mode: std.posix.mode_t) !void {
-        try layout.tmp.dir.setFilePermissions(testing.io, sub, @enumFromInt(mode), .{});
+        try layout.tmp.dir.setFilePermissions(testing.io, sub, @fromBackingInt(@intCast(mode)), .{});
     }
 
     /// `loadSystemTrust` of the root at `root` into `cb`, with fd 2 captured.
@@ -720,7 +720,7 @@ fn sha1Line(pem: []const u8) ![5 + 40]u8 {
 
 /// A broken store in `cb`, its one line asserted.
 fn loadBroken(cb: *Bundle) !void {
-    try expectBrokenInto(cb, .{ .format = "mavergreen-trust 3\n", .keychain = r1_pem }, null, "format", "unknown format");
+    try expectBrokenInto(cb, .{ .format = "mavergreen-trust 4\n", .keychain = r1_pem }, null, "format", "unknown format");
 }
 
 test "denied_leaf_sha256" {
@@ -1152,8 +1152,8 @@ test "format_2_accepted" {
         try expectLoads(.{ .format = f });
 }
 
-test "format_3_broken" {
-    for ([_][]const u8{ "mavergreen-trust 3\n", "mavergreen-trust 2\r\n", "mavergreen-trust 20\n" }) |f|
+test "format_4_broken" {
+    for ([_][]const u8{ "mavergreen-trust 4\n", "mavergreen-trust 2\r\n", "mavergreen-trust 20\n" }) |f|
         try expectBroken(.{ .format = f }, "format", "unknown format");
 }
 
@@ -1287,4 +1287,88 @@ test "tbs_deny_refuses_trailing_byte_intermediate" {
     const intermediate = try withTrailingByte(i1_pem);
     defer testing.allocator.free(intermediate);
     try testing.expectEqual(flight.Verdict.denied, try verdictOfDer(&.{ leaf, intermediate }, .{ .bundle = &cb }));
+}
+
+const format3 = "mavergreen-trust 3\n";
+
+test "scoped_grammar" {
+    const row = "host a_1-b.test sha1 ".* ++ @as([40]u8, @splat('a'));
+    try expectLoads(.{ .format = format3, .deny = &row });
+    const longest = "host ".* ++ @as([253]u8, @splat('a')) ++ " sha1 " ++ @as([40]u8, @splat('0'));
+    try expectLoads(.{ .format = format3, .deny = longest });
+    try expectBroken(.{ .deny = &row }, "deny", "malformed line 1");
+    try expectBroken(.{ .format = "mavergreen-trust 2", .deny = &row }, "deny", "malformed line 1");
+    for ([_][]const u8{
+        ("host  sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host " ++ @as([254]u8, @splat('a')) ++ " sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host A sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host a. sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host *.a sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host a  sha1 " ++ @as([40]u8, @splat('0'))),
+        ("host a sha1  " ++ @as([40]u8, @splat('0'))),
+        ("host a sha1 " ++ @as([40]u8, @splat('A'))),
+        ("host a sha256 " ++ @as([63]u8, @splat('0'))),
+        ("host a tbs-sha256 " ++ @as([65]u8, @splat('0'))),
+        ("host a md5 " ++ @as([32]u8, @splat('0'))),
+    }) |bad| try expectBroken(.{ .format = format3, .deny = bad }, "deny", "malformed line 1");
+}
+
+test "scoped_identity" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = "host other.test " ++ try sha256Line(leaf_r1_pem);
+    try loadStore(&cb, .{ .format = format3, .keychain = r1_pem, .deny = deny });
+    const ca: flight.CaMode = .{ .bundle = &cb };
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, host, ca, null));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, "OtHeR.Test.", ca, null));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, null, ca, null));
+    const leaf = try derOf(leaf_r1_pem);
+    defer testing.allocator.free(leaf);
+    try testing.expect(!cb.deniedForHost(leaf, "sub.other.test"));
+    try testing.expect(!cb.deniedForHost(leaf, "other.test.."));
+    try loadStore(&cb, .{ .format = "mavergreen-trust 2", .keychain = r1_pem });
+    try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, null, ca, null));
+}
+
+test "scoped_anchor" {
+    var caller = try bundleOf(testing.allocator, "trust-certs/r1.pem");
+    defer caller.deinit(testing.allocator);
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = "host other.test " ++ try sha1Line(r1_pem);
+    try loadStore(&cb, .{ .format = format3, .keychain = r1_pem, .deny = deny });
+    try testing.expectError(error.CertificateDenied, verifyAnchorOf(&cb, leaf_r1_pem));
+    for ([_]*Bundle{ &caller, &cb }) |roots| {
+        const ca: flight.CaMode = .{ .bundle = roots };
+        try testing.expectEqual(flight.Verdict.accept, try verdictOf(leaf_r1_pem, host, ca, &cb));
+        try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, "OTHER.test.", ca, &cb));
+        try testing.expectEqual(flight.Verdict.denied, try verdictOf(leaf_r1_pem, null, ca, &cb));
+    }
+}
+
+test "scoped_pin" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = "host trust-case.test " ++ try tbsLine(r1_pem);
+    try loadStore(&cb, .{ .format = format3, .deny = deny });
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(r1_pem, null, .self_signed, &cb));
+    try testing.expectEqual(flight.Verdict.denied, try verdictOf(r1_pem, host, .self_signed, &cb));
+}
+
+test "scoped_shadow_and_expiry" {
+    var cb: Bundle = .empty;
+    defer cb.deinit(testing.allocator);
+    const deny = "host trust-case.test " ++ try sha256Line(shadow_a_pem) ++ "\nhost trust-case.test " ++ try sha256Line(expired_root_pem);
+    for ([_][]const u8{ shadow_a_pem ++ shadow_b_pem ++ expired_root_pem, shadow_b_pem ++ shadow_a_pem ++ expired_root_pem }) |roots| {
+        try loadStore(&cb, .{ .format = format3, .keychain = roots, .deny = deny });
+        try verifyAnchorOf(&cb, leaf_shadow_b_pem);
+        try testing.expectError(error.CertificateDenied, verifyAnchorOf(&cb, leaf_shadow_a_pem));
+        try testing.expectError(error.CertificateDenied, verifyAnchorOf(&cb, leaf_expired_root_pem));
+        try testing.expect((try verdictOf(leaf_expired_root_pem, "other.test", .{ .bundle = &cb }, null)) == .untrusted);
+        const leaf = try derOf(leaf_shadow_b_pem);
+        defer testing.allocator.free(leaf);
+        const after_expiry: std.Io.Timestamp = .{ .nanoseconds = @as(i96, 4102444800 + 86400) * std.time.ns_per_s };
+        const verdict = try flight.verifyChainsAt(testing.allocator, testing.io, &.{&.{leaf}}, host, .{ .bundle = &cb }, null, after_expiry);
+        try testing.expect(verdict == .untrusted);
+    }
 }
