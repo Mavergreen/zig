@@ -2,7 +2,7 @@
 # platform: host-agnostic -- on Linux, upstream's own zig builds the host zig; on a Mac, Zig's CMake bootstrap
 #   usage: build-host-zig.sh     builds a patched Zig $ZIG_VERSION for the machine it runs on and prints the staged prefix.
 #          On x86_64 Linux: upstream's Zig $ZIG_VERSION for x86_64-linux (fetch-zig-bootstrap.sh) builds it
-#          (ReleaseFast, x86_64-linux-gnu.2.35, static LLVM from fetch-llvm-dev.sh linux-x86_64) into
+#          (ReleaseSmall, x86_64-linux-gnu.2.35, static LLVM from fetch-llvm-dev.sh linux-x86_64) into
 #          $HOST_STAGE_ROOT/zig, with lib/mavergreen laid out; it is the host zig build-native.sh and
 #          build-arm64.sh take as HOST_ZIG, and it never ships.
 #          On a Mac, Zig's CMake bootstrap, staged with the family's in-tree layout: arm64 (Apple clang, pinned 11.3 SDK,
@@ -44,7 +44,7 @@ if [ "$(uname -s)" = Linux ]; then
   export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
   # spec: PORT.md 0004-llvm-targets-x86-aarch64.patch -- -Dllvm-targets takes LLVMConfig.cmake's list, space-separated
   # platform: glibc 2.35 is clang-22's floor for its Linux llvm22-dev (Ubuntu 22.04), so the host zig asks no newer
-  (cd "$SRC" && "$BOOT" build -Doptimize=ReleaseFast -Dtarget=x86_64-linux-gnu.2.35 -Dcpu=baseline -Denable-llvm -Dstatic-llvm \
+  (cd "$SRC" && "$BOOT" build -Doptimize=ReleaseSmall -Dtarget=x86_64-linux-gnu.2.35 -Dcpu=baseline -Denable-llvm -Dstatic-llvm \
     --search-prefix "$LLVM" -Dversion-string="$ZIG_VERSION" --prefix "$STAGE" --maxrss 8000000000 -Dno-langref \
     "-Dllvm-targets=$LLVM_TARGETS" -Dllvm-has-zlib="$(llvm_on "$LLVM_CMAKE" LLVM_ENABLE_ZLIB)" \
     -Dllvm-has-zstd="$(llvm_on "$LLVM_CMAKE" LLVM_ENABLE_ZSTD)") >&2 || exit 1

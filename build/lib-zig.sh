@@ -7,7 +7,7 @@
 #            (RECAULK_LIB's instead, when set, which must be a lib/librecaulk.a beside include/recaulk)
 #          lay_out_mavergreen DIR     copies the in-tree layout into DIR (a source tree's mavergreen/ or a stage's
 #            lib/mavergreen/): x86_64-macos/librecaulk.a and libc++.a, include/c++/v1 and include/recaulk, from
-#            RECAULK_A, RECAULK_INCLUDE and LIBCXX_FROM (an llvm22-dev with lib/x86_64-apple-darwin/libc++.a)
+#            LLVM, RECAULK_A, RECAULK_INCLUDE and LIBCXX_FROM (an llvm22-dev with lib/x86_64-apple-darwin/libc++.a)
 #          build_info native|cross     prints the lib/mavergreen/BUILD-INFO line of the stage that build-native.sh
 #            (native) or build-host-zig.sh on arm64 (cross) builds from this checkout: ZIG_VERSION, the target,
 #            inputs= (inputs_digest) and recaulk= (RECAULK_VERSION, or "unreleased" when RECAULK_LIB is set)
@@ -69,6 +69,9 @@ fetch_recaulk() {
 
 lay_out_mavergreen() {
   mkdir -p "$1/x86_64-macos" "$1/include/c++"
+  _built="$(llvm_set "$LLVM/lib/cmake/llvm/LLVMConfig.cmake" LLVM_TARGETS_TO_BUILD | tr ';' ' ')"
+  case " $_built " in *" X86 "*) : ;; *) echo "missing X86 in $LLVM" >&2; return 1 ;; esac
+  printf '%s\n' "$_built" > "$1/LLVM-TARGETS"
   cp "$RECAULK_A" "$1/x86_64-macos/librecaulk.a"
   cp "$LIBCXX_FROM/lib/x86_64-apple-darwin/libc++.a" "$1/x86_64-macos/libc++.a"
   cp -R "$LIBCXX_FROM/include/c++/v1" "$1/include/c++/v1"

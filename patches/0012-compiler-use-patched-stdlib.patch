@@ -1,0 +1,10 @@
+--- a/build.zig
++++ b/build.zig
+@@ -928,6 +928,7 @@
+         // it is considered a bug in the Zig project that building the
+         // compiler takes more than 8G of memory.
+         .max_rss = 8_000_000_000,
++        .zig_lib_dir = if (options.target.result.os.tag == .linux) b.path("lib") else null,
+         .root_module = addCompilerMod(b, options),
+     });
+     exe.stack_size = stack_size;
