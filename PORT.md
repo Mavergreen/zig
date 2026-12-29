@@ -231,7 +231,7 @@ mirrors Recaulk's README), or if Zig gains a linker-script-style hook for toolch
 
 ## 0004-llvm-targets-x86-aarch64.patch
 
-**What.** Zig builds against an LLVM that has only some of LLVM's targets, and uses only those.
+**What.** Zig builds against LLVM with a full or restricted set of backends and uses the available targets.
 - `cmake/Findllvm.cmake` requires X86 instead of all 20 default targets.
 - `CMakeLists.txt` passes the targets `llvm-config --targets-built` reports to `zig build` as the new
   `-Dllvm-targets` option, and `stage1/config.zig.in` hands the same list to zig2.
@@ -259,7 +259,17 @@ and past that check its zig2 link fails on 92 `LLVMInitialize*` symbols for the 
 **Invariant.** Zig links only the LLVM backends its LLVM has. Asking for any other target through
 LLVM fails with the message above, naming the built list, and never with a missing symbol or a crash;
 the self-hosted backends (which need no LLVM target) are unaffected. `tests/llvm-targets-test.sh`
-holds both halves: `riscv64-linux` is refused with the message, and an x86_64 target builds.
+reads `lib/mavergreen/LLVM-TARGETS`, recorded from the build's LLVMConfig.cmake.
+It forces the LLVM backend for X86 and RISCV. An advertised target must produce an
+object. For LLVM builds without RISCV, the original diagnostic remains mandatory.
+Older packages without the list are tested as restricted builds.
+
+In a private Linux build with the llvm22 .5 development libraries,
+`sh build/build-host-zig.sh` reached XCore in the list of 20 targets and stopped with
+`evaluation exceeded 1000 backwards branches` at `src/target.zig:289`. The patch
+raises the compile-time quota for this scan. The trial compiler's
+`zig build-obj -target riscv64-linux -femit-bin=riscv.o hello.zig` produced an
+ELF RISC-V object according to `file riscv.o`.
 
 **Reconsider** when clang-22 (or its successor) widens the family's LLVM target set: the list follows
 `llvm-config` automatically, so only the X86 requirement in `Findllvm.cmake` would need a look. Drop
@@ -507,3 +517,35 @@ the ca-certs consumer table, including cases 068 through 074.
 0.17.1-mavericks.37 library, `grep -nE 'callback|new_session_ticket|ignores new session tickets' lib/zig/std/crypto/tls/Client.zig`
 found only the ticket branch at 1310 and its comment at 1311. Any future resumption must
 recheck the chain against the current policy and requested name or require a full handshake.
+
+## 0012-compiler-use-patched-stdlib.patch
+
+**What.** Set the Linux helper's Zig library directory to the source tree's
+`lib`. This applies the standard library patches while compiling Zig itself.
+Mac builds keep their existing lookup. Patch 0003 resolves Recaulk and libc++
+beside the Zig library directory, and build-native.sh supplies those in the builder prefix.
+
+**Why.** The first private Linux host build against llvm22 .5 used the upstream Zig
+0.17.1 bootstrap. The failed compile command in the build log included
+`--zig-lib-dir .../zig-bootstrap/lib/`. After the quota fix, the staged compiler's
+`zig build-exe -target x86_64-macos -OReleaseSmall -femit-bin=hello hello.zig`
+produced `minos 15.0` according to `llvm-otool -l hello`. An explicit
+`x86_64-macos.10.9` produced version 10.9 and ran on Mavericks.
+The same host build reported peak memory of 9,368,506,368 bytes for an
+8,000,000,000 byte limit. The Linux build helper uses ReleaseSmall to reduce
+memory use. The Mac product builds retain ReleaseFast.
+
+**Invariant.** The default x86_64 Mac target must produce a Mavericks executable
+with the staged compiler. An explicit newer target must still be honored.
+
+**Reconsider** when upstream uses the source tree's standard library for this step
+or the standard library patches are retired.
+
+**Trial evidence.** With fresh Linux source and caches, the split .52 trial
+development archives and a Recaulk override, `/usr/bin/time -v sh build/build-host-zig.sh`
+returned 0 and reported 2,911,724 KiB peak RSS. `sh tests/lib/check-llvm-targets.sh`
+with the staged compiler and hello.zig printed `OK llvm-targets-test`.
+`llvm-otool -l` showed version 10.9 for the default Zig and C programs and
+for the clang22 executable linked with a Zig static library. On 10.9.5,
+`./hello` and `./hello-cc` printed `hello`, and `./uselib` printed `5 1`.
+With `-target x86_64-macos.13.0`, the Zig program recorded minos 13.0.
