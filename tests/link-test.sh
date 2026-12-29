@@ -39,7 +39,7 @@ recaulk_tail() {
 clang22_for_host() {
   if [ "$HOST" = x86_64 ]; then echo "${CLANG22:-/usr/local/mavergreen/clang22}"; return; fi
   if [ -n "${CLANG22:-}" ]; then echo "$CLANG22"; return; fi
-  fetched_clang22_cross "$T/mavergreen"
+  sh "$SHIPYARD_SCRIPTS/fetch_clang22.sh" "$ROOT/components/clang"
 }
 
 dylibs() { "$OTOOL" -L "$1" | awk 'NR > 1 { print $1 }'; }
