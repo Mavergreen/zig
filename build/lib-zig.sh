@@ -2,12 +2,12 @@
 # platform: host-agnostic -- fetch_recaulk checks the x86_64 slice with LIPO (clang22's llvm-lipo), a Mac's own lipo when unset
 #   usage: . build/lib-zig.sh     zig_src_shasum VERSION < index.json   prints the sha256 of that version's src;
 #          zig_index_field VERSION KEY FIELD < index.json   prints that version's KEY (src, x86_64-linux, ...) FIELD;
-#          sums_lookup NAME < SHA256SUMS     prints NAME's sha256; both print nothing and return 1 on a miss.
+#          prepare_llvm ARCH     sets LLVM, LIBCXX_FROM and LIPO from the pinned compiler
 #          fetch_recaulk     needs SHIPYARD_SCRIPTS, WORK and RECAULK_VERSION; prints librecaulk.a's path
 #            (RECAULK_LIB's instead, when set, which must be a lib/librecaulk.a beside include/recaulk)
 #          lay_out_mavergreen DIR     copies the in-tree layout into DIR (a source tree's mavergreen/ or a stage's
 #            lib/mavergreen/): x86_64-macos/librecaulk.a and libc++.a, include/c++/v1 and include/recaulk, from
-#            LLVM, RECAULK_A, RECAULK_INCLUDE and LIBCXX_FROM (an llvm22-dev with lib/x86_64-apple-darwin/libc++.a)
+#            LLVM, RECAULK_A, RECAULK_INCLUDE and LIBCXX_FROM (the host clang22 with lib/libc++.a)
 #          build_info native|cross     prints the lib/mavergreen/BUILD-INFO line of the stage that build-native.sh
 #            (native) or build-host-zig.sh on arm64 (cross) builds from this checkout: ZIG_VERSION, the target,
 #            inputs= (inputs_digest) and recaulk= (RECAULK_VERSION, or "unreleased" when RECAULK_LIB is set)
@@ -39,12 +39,11 @@ zig_index_field() {
     END { exit found ? 0 : 1 }'
 }
 
-sums_lookup() {
-  _s="$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' | head -n 2)"
-  [ "$(printf '%s\n' "$_s" | grep -c .)" = 1 ] || return 1
-  case "$_s" in *[!0-9a-f]*) return 1 ;; esac
-  [ "${#_s}" -eq 64 ] || return 1
-  printf '%s\n' "$_s"
+prepare_llvm() {
+  LIBCXX_FROM="$(sh "$SHIPYARD_SCRIPTS/fetch_clang22.sh" "$REPO_ROOT/components/clang")" || return 1
+  LLVM="$(sh "$HERE/fetch-llvm-dev.sh" "$1" "$LIBCXX_FROM")" || return 1
+  : "${LIPO:=$LIBCXX_FROM/bin/llvm-lipo}"
+  export LIPO
 }
 
 fetch_recaulk() {
@@ -73,7 +72,7 @@ lay_out_mavergreen() {
   case " $_built " in *" X86 "*) : ;; *) echo "missing X86 in $LLVM" >&2; return 1 ;; esac
   printf '%s\n' "$_built" > "$1/LLVM-TARGETS"
   cp "$RECAULK_A" "$1/x86_64-macos/librecaulk.a"
-  cp "$LIBCXX_FROM/lib/x86_64-apple-darwin/libc++.a" "$1/x86_64-macos/libc++.a"
+  cp "$LIBCXX_FROM/lib/libc++.a" "$1/x86_64-macos/libc++.a"
   cp -R "$LIBCXX_FROM/include/c++/v1" "$1/include/c++/v1"
   cp -R "$RECAULK_INCLUDE" "$1/include/recaulk"
 }

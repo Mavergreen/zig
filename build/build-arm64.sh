@@ -30,13 +30,7 @@ got="$("$BUILDER" version)"
 SRC="$(sh "$HERE/fetch-zig-src.sh")"
 sh "$SHIPYARD_SCRIPTS/apply_patches.sh" "$SRC" "$REPO_ROOT/patches" >&2
 BUILD_INFO="$(build_info cross)"
-LLVM="$(sh "$HERE/fetch-llvm-dev.sh" arm64)"
-LIBCXX_FROM="$LLVM"
-[ -f "$LIBCXX_FROM/lib/x86_64-apple-darwin/libc++.a" ] && [ -d "$LIBCXX_FROM/include/c++/v1" ] \
-  || { echo "FATAL: $LIBCXX_FROM has no x86_64 libc++.a and include/c++/v1" >&2; exit 1; }
-CL="$(sh "$SHIPYARD_SCRIPTS/fetch_clang22.sh" "$REPO_ROOT/components/clang")" \
-  || { echo "FATAL: no clang22 $CLANG_VERSION for this host" >&2; exit 1; }
-: "${LIPO:=$CL/bin/llvm-lipo}"; export LIPO
+prepare_llvm arm64
 RECAULK_A="$(fetch_recaulk)"
 RECAULK_INCLUDE="${RECAULK_A%/lib/librecaulk.a}/include/recaulk"
 SDK="$(sh "$SHIPYARD_SCRIPTS/fetch_sdk.sh" --arch arm64)"

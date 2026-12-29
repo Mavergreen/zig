@@ -1,0 +1,1 @@
+Zig now builds with the separate LLVM 22 and Clang 22 packages and supports all backends included in LLVM 22.

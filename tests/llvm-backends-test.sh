@@ -34,8 +34,8 @@ LLVM=$t/dev
 LIBCXX_FROM=$t/arm
 RECAULK_A=$t/librecaulk.a
 RECAULK_INCLUDE=$t/recaulk
-mkdir -p "$LLVM/lib/cmake/llvm" "$LIBCXX_FROM/lib/x86_64-apple-darwin" "$LIBCXX_FROM/include/c++/v1" "$RECAULK_INCLUDE"
-touch "$RECAULK_A" "$LIBCXX_FROM/lib/x86_64-apple-darwin/libc++.a"
+mkdir -p "$LLVM/lib/cmake/llvm" "$LIBCXX_FROM/lib" "$LIBCXX_FROM/include/c++/v1" "$RECAULK_INCLUDE"
+touch "$RECAULK_A" "$LIBCXX_FROM/lib/libc++.a"
 echo 'set(LLVM_TARGETS_TO_BUILD X86;AArch64;RISCV)' > "$LLVM/lib/cmake/llvm/LLVMConfig.cmake"
 lay_out_mavergreen "$t/lib/mavergreen"
 grep -qx 'X86 AArch64 RISCV' lib/mavergreen/LLVM-TARGETS
